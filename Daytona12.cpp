@@ -11,68 +11,24 @@
 #include <cstring>
 #include <cstdint>
 namespace fs=std::filesystem;
+#include <thread>
+#include "dt_prepare.h"
+#include "slot.hpp"
+int EmbeddedDaytonaMain(std::string root);
 namespace {
-struct Region {
-    HANDLE file{};
-    uint8_t *p{};
-    bool create(const wchar_t* name,DWORD bytes) {
-        file=CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,bytes,name);
-        if(!file || GetLastError()==ERROR_ALREADY_EXISTS)return false;
-        p=static_cast<uint8_t*>(MapViewOfFile(file,FILE_MAP_ALL_ACCESS,0,0,bytes));
-        return p!=nullptr;
-    }
-    ~Region(){if(p)UnmapViewOfFile(p);if(file)CloseHandle(file);}
-};
+struct Region {uint8_t *p;};
 uint32_t word(const uint8_t* p,unsigned i=0){uint32_t v;memcpy(&v,p+4*i,4);return v;}
 struct Session {
     fs::path root,dir;
-    HANDLE stop{},process{},job{};
-    Region av,pad,race,load,sync,request;
+    DiskSlot disk;
+    Region av{local().av},pad{local().pad},race{local().race},load{local().load},sync{local().sync},request{local().request};
     std::ofstream log;
     std::vector<uint8_t> video=std::vector<uint8_t>(954436),snapshot=std::vector<uint8_t>(73776);
-    uint32_t course{},tick{},lastSeq{};
+    uint32_t tick{},lastSeq{};
     bool f5{},f8{},wasFocused{},cruise{},cHeld{};
     unsigned pulse[14]{},notice{};
     uint32_t color{};
-    ~Session(){
-        if(process){
-            SetEvent(stop);
-            WaitForSingleObject(process,3000);
-            CloseHandle(process);
-        }
-        if(job)CloseHandle(job);
-        if(stop)CloseHandle(stop);
-    }
-    bool run(std::wstring args,bool prepare){
-        auto path=root/L"lib"/L"DaytonaRuntime"/L"daytona.exe";
-        std::wstring cmd=L"\""+path.wstring()+L"\" "+args+L" --data_root=\""+dir.wstring()+L"\"";
-        STARTUPINFOW startup{sizeof startup};
-        startup.dwFlags=STARTF_USESHOWWINDOW;
-        startup.wShowWindow=SW_HIDE;
-        PROCESS_INFORMATION pi{};
-        auto env=GetEnvironmentStringsW();
-        if(!env)return false;
-        std::vector<std::wstring> vars;
-        for(auto p=env;*p;p+=wcslen(p)+1){
-            if(_wcsnicmp(p,L"DT_",3) && _wcsnicmp(p,L"RECOMP_NO_BOXES=",16))vars.emplace_back(p);
-        }
-        FreeEnvironmentStringsW(env);
-        vars.insert(vars.end(),{L"DT_CHIMERA=1",L"DT_PLUME_WINDOW=0",L"DT_AUTOPILOT=0",L"RECOMP_NO_BOXES=1"});
-        std::sort(vars.begin(),vars.end(),[](auto& a,auto& b){return _wcsicmp(a.c_str(),b.c_str())<0;});
-        std::wstring block;
-        for(auto& v:vars){block+=v;block+=L'\0';}
-        if(!CreateProcessW(path.c_str(),cmd.data(),nullptr,nullptr,FALSE,CREATE_UNICODE_ENVIRONMENT|CREATE_SUSPENDED|CREATE_NO_WINDOW,
-            block.data(),dir.c_str(),&startup,&pi))return false;
-        bool ok=AssignProcessToJobObject(job,pi.hProcess) && ResumeThread(pi.hThread)!=DWORD(-1);
-        CloseHandle(pi.hThread);
-        if(!ok){TerminateProcess(pi.hProcess,1);CloseHandle(pi.hProcess);return false;}
-        if(!prepare){process=pi.hProcess;return true;}
-        DWORD status=1;
-        if(WaitForSingleObject(pi.hProcess,60000)==WAIT_OBJECT_0)GetExitCodeProcess(pi.hProcess,&status);
-        CloseHandle(pi.hProcess);
-        log<<"prepare "<<status<<std::endl;
-        return status==0;
-    }
+    ~Session(){memset(pad.p,0,32);}
     bool open(const wchar_t* file){
         wchar_t exe[32768];
         DWORD n=GetModuleFileNameW(nullptr,exe,32768);
@@ -80,18 +36,26 @@ struct Session {
         root=fs::path(exe).parent_path();
         dir=root/L"Data"/L"Daytona";
         fs::create_directories(dir);
+        disk.file=dir/L"Daytona-World.state";
         log.open(dir/L"session.log",std::ios::app);
-        log<<"open "<<GetCurrentProcessId()<<std::endl;
-        job=CreateJobObjectW(nullptr,nullptr);
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
-        limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if(!job || !SetInformationJobObject(job,JobObjectExtendedLimitInformation,&limits,sizeof limits))return false;
-        stop=CreateEventW(nullptr,TRUE,FALSE,L"DaytonaChimera12Stop");
-        if(!stop || GetLastError()==ERROR_ALREADY_EXISTS)return false;
-        if(!av.create(L"DaytonaChimera12AV",954436) || !pad.create(L"DaytonaChimera12Pad",32) ||
-           !race.create(L"DaytonaChimera12Race",73776) || !load.create(L"DaytonaChimera12Load",73776) ||
-           !sync.create(L"DaytonaChimera12Sync",16) || !request.create(L"DaytonaChimera12Request",4))return false;
-        return run(L"--prepare --game=\""+std::wstring(file)+L"\"",true) && run(L"",false);
+        log<<"embedded "<<GetCurrentProcessId()<<std::endl;
+        static std::once_flag launch;
+        std::call_once(launch,[&]{
+            HMODULE module{};
+            if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&daytona_local),&module))throw std::runtime_error("runtime module");
+            _putenv_s("DT_PLUME_WINDOW","0");
+            _putenv_s("DT_AUTOPILOT","0");
+            _putenv_s("RECOMP_NO_BOXES","1");
+            if(dt_prepare::Run(file,dir))throw std::runtime_error("XBLA preparation");
+            std::thread([path=dir]{
+                try {
+                    auto code=EmbeddedDaytonaMain(path.u8string());
+                    std::ofstream(path/L"session.log",std::ios::app)<<"runtime returned "<<code<<std::endl;
+                } catch(...) {std::ofstream(path/L"session.log",std::ios::app)<<"runtime exception"<<std::endl;}
+            }).detach();
+        });
+        return true;
     }
     bool focused(){
         DWORD pid=0;
@@ -106,7 +70,7 @@ struct Session {
         int k=save&&!f5?5:restore&&!f8?8:0;
         f5=save;f8=restore;
         if(!k)return 0;
-        if(value(3)!=2 || !word(state,3) || (k==8 && course!=word(state,3))){
+        if(value(3)!=2 || !word(state,3)){
             color=0xffdf3948;notice=45;log<<"unavailable F"<<k<<std::endl;return 0;
         }
         return k;
@@ -114,7 +78,7 @@ struct Session {
     void exchange(uint8_t* dst,const uint8_t* input,uint8_t* state,bool restored){
         uint32_t buttons=word(input,2);
         if(focused()){
-            constexpr int keys[]={'I','K','A','D','J','L','U','O','Q','E',VK_RETURN,'H','W','S'};
+            constexpr int keys[]={'I','K','A','D','J','L','U','O','Q','E',VK_RETURN,'H','S','W'};
             for(unsigned i=0;i<14;++i){
                 if(key(keys[i]))pulse[i]=(i==2||i==3)?1:4;
                 if(pulse[i]){buttons|=1u<<i;--pulse[i];}
@@ -122,8 +86,8 @@ struct Session {
             bool c=key('C');
             if(c && !cHeld)cruise=!cruise;
             cHeld=c;
-            if(buttons&8192)cruise=false;
-            if(cruise)buttons|=4096;
+            if(buttons&4096)cruise=false;
+            if(cruise)buttons|=8192;
             wasFocused=true;
         } else {
             wasFocused=false;
@@ -136,6 +100,13 @@ struct Session {
             if(!word(state,3)||value(3)!=2){log<<"inactive load"<<std::endl;return;}
             LONG id=value(1)+1;
             memcpy(load.p,state,73776);
+            {
+                auto& a=local();
+                std::lock_guard guard(a.lock);
+                a.pending=disk.imported;
+                if(a.pending)memcpy(a.expected,disk.data.data()+sizeof DiskSlot::header,raceSize);
+                disk.imported=false;
+            }
             InterlockedExchange(reinterpret_cast<LONG*>(request.p),id);
             for(int i=0;i<300 && (value(1)!=id || !value(0));i++)Sleep(1);
             color=(value(1)==id && value(2)==1)?0xff469aff:0xffdf3948;notice=45;
@@ -155,7 +126,7 @@ struct Session {
                 for(int y=5;y<10;++y)std::fill_n(reinterpret_cast<uint32_t*>(dst+65600)+640*y+6,52,color);
             }
             if(!lastSeq || restored || ++tick%300==0)
-                log<<"frame "<<seq<<" pcm "<<word(dst,2)<<" pad "<<word(dst,1)<<" active "<<word(state,3)<<std::endl;
+                log<<"frame "<<seq<<" pcm "<<word(dst,2)<<" pad "<<word(dst,1)<<" buttons "<<word(dst,3)<<" active "<<word(state,3)<<std::endl;
             lastSeq=seq;
             return;
         }
@@ -174,7 +145,20 @@ extern "C" __declspec(dllexport) int DaytonaSession(void** instance,int op,const
             *instance=next.release();
         } else if(op==3){delete s;*instance=nullptr;}
         else if(op==4)return s->action(race);
-        else if(op==5){s->course=word(race,3);s->notice=45;s->color=0xff24d087;s->log<<"saved "<<word(race,1)<<" race "<<s->course<<std::endl;}
+        else if(op==5){
+            uint64_t len;memcpy(&len,pad,8);
+            bool ok=s->disk.save(video,len,race);
+            s->notice=45;s->color=ok?0xff24d087:0xffdf3948;
+            s->log<<(ok?"saved ":"save failed ")<<word(race,1)<<" bytes "<<len<<" race "<<word(race,3)<<std::endl;
+        } else if(op==6){
+            int n=s->disk.read();s->log<<"disk read "<<n<<std::endl;return n;
+        } else if(op==7){
+            auto& disk=s->disk;
+            if(disk.data.size()!=DiskSlot::prefix+word(pad))return 0;
+            memcpy(video,disk.data.data()+DiskSlot::prefix,word(pad));disk.imported=true;
+        } else if(op==9){
+            s->disk.imported=false;s->log<<"load rejected"<<std::endl;s->notice=45;s->color=0xffdf3948;
+        }
         else s->exchange(video,pad,race,op==2);
         return 1;
     } catch(...) {return 0;}

@@ -32,6 +32,7 @@ try {
     }
     & $Python scripts/extract_game.py $Package
     & $Python "$PSScriptRoot/prepare.py" .
+    & $Python "$PSScriptRoot/embedded.py" .
     cmake --preset win-amd64-release '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG' '-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG'
     cmake --build out/build/win-amd64-release --target daytona_codegen -j 6
     cmake --preset win-amd64-release

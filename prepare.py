@@ -43,7 +43,9 @@ assert '{{' not in cm
 (root/"generated").mkdir(exist_ok=True)
 helper=root/"generated/rexglue.cmake"
 if not helper.exists() or helper.read_text()!=cm: helper.write_text(cm)
-patch("thirdparty/rexglue-sdk/src/ui/window_sdl.cpp","  SDL_ShowWindow(sdl_window_);",
+window="thirdparty/rexglue-sdk/src/ui/window_sdl.cpp"
+if "// Only Chimera presents frames." not in (root/window).read_text(encoding="utf8"):
+    patch(window,"  SDL_ShowWindow(sdl_window_);",
       '  if (!SDL_getenv("DT_CHIMERA")) SDL_ShowWindow(sdl_window_);')
 patch("src/main.cpp","    void ArmQuitAfter() {","""    void ArmQuitAfter() {
         if (!quit_after_armed_ && std::getenv("DT_CHIMERA")) {
