@@ -127,7 +127,49 @@ ECL_EXPORT int Init(void) {
 }
 
 static uint32_t screen[H][W],pad,prev;
-static int16_t silence[1600];
+enum { RING=8192 };
+static struct {
+    uint32_t seq,polls,cursor,buttons,reserved[12];
+    int16_t audio[RING][2];
+    uint32_t image[360][640],end;
+} av;
+_Static_assert(sizeof av==954436,"bridge layout");
+static struct {
+    uint32_t magic,tick,buttons;
+    int32_t steer;
+    uint32_t video,audio,peak,polls;
+} control;
+static uint32_t read_pos;
+static int16_t mix[1600];
+ECL_EXPORT void SetAxis(int i,int v) {if(i==0) control.steer=v;}
+
+static int playback(void) {
+    control.magic=0x44545931;
+    control.tick++;
+    control.buttons=pad;
+    control.polls=av.polls;
+    control.peak=0;
+    memset(mix,0,sizeof mix);
+    uint32_t available=av.cursor-read_pos;
+    if(available>4000) read_pos=av.cursor-2400;
+    if(av.cursor-read_pos>=800) {
+        for(int i=0;i<800;i++) {
+            for(int c=0;c<2;c++) {
+                int s=av.audio[read_pos%RING][c];
+                mix[2*i+c]=s;
+                if((unsigned)abs(s)>control.peak) control.peak=abs(s);
+            }
+            read_pos++;
+        }
+        control.audio=read_pos;
+    }
+    if(av.seq && av.end==av.seq && av.seq!=control.video) {
+        for(int y=0;y<H;y++) for(int x=0;x<W;x++)
+            screen[y][x]=av.image[y*2/3][x*2/3];
+        control.video=av.seq;
+    }
+    return control.video!=0;
+}
 static void rect(int x,int y,int w,int h,uint32_t color) {
     for(int j=y;j<y+h;j++) for(int i=x;i<x+w;i++) screen[j][i]=color;
 }
@@ -144,6 +186,7 @@ ECL_EXPORT void SetButton(int i,int down) {
     if(down) pad|=1u<<i; else pad&=~(1u<<i);
 }
 ECL_EXPORT void FrameAdvance(uint64_t frame) {
+    if(playback()) return;
     unsigned press=pad&~prev;
     prev=pad;
     selected=(selected+count+!!(press&2)-!!(press&1)+10*(!!(press&8)-!!(press&4)))%count;
@@ -164,15 +207,15 @@ ECL_EXPORT void FrameAdvance(uint64_t frame) {
         line(32,y,buf,i==selected?0xffffffff:0xffb3c7d9);
     }
     line(32,452,"UP / DOWN   Select       LEFT / RIGHT   Page",0xff85c7ed);
-    line(32,494,"Development build    /    Game execution unavailable",0xffef9670);
+    line(32,494,"Waiting for ReXGlue    /    Launch with Play.ps1 and bridge.lua",0xffef9670);
 }
 ECL_EXPORT uint32_t *GetVideoBgra(void){return screen[0];}
 ECL_EXPORT int GetVideoWidth(void){return W;}
 ECL_EXPORT int GetVideoHeight(void){return H;}
-ECL_EXPORT int16_t *GetAudio(void){return silence;}
+ECL_EXPORT int16_t *GetAudio(void){return mix;}
 ECL_EXPORT int GetAudioSampleCount(void){return 800;}
-ECL_EXPORT int GetMemoryDomainCount(void){return 1;}
-ECL_EXPORT const char *GetMemoryDomainName(int i){return i?NULL:"XEX";}
-ECL_EXPORT uint8_t *GetMemoryDomainPtr(int i){return i?NULL:xex;}
-ECL_EXPORT int64_t GetMemoryDomainSize(int i){return i?0:xex_size;}
-ECL_EXPORT int GetMemoryDomainWritable(int i){return 0;}
+ECL_EXPORT int GetMemoryDomainCount(void){return 3;}
+ECL_EXPORT const char *GetMemoryDomainName(int i){return i==0?"XEX":i==1?"AV":i==2?"Pad":NULL;}
+ECL_EXPORT uint8_t *GetMemoryDomainPtr(int i){return i==0?xex:i==1?(uint8_t*)&av:i==2?(uint8_t*)&control:NULL;}
+ECL_EXPORT int64_t GetMemoryDomainSize(int i){return i==0?xex_size:i==1?sizeof av:i==2?sizeof control:0;}
+ECL_EXPORT int GetMemoryDomainWritable(int i){return i==1;}

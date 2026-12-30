@@ -7,7 +7,7 @@ $Core=(Resolve-Path -LiteralPath $Core).Path
 $work=New-Item -ItemType Directory -Force "$PSScriptRoot/build/test-$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
 Push-Location $work.FullName
 try {
-    @('||..............|','||.D............|','||..............|','||...R..........|') | Set-Content -Encoding ascii movie.txt
+    @('||    0,..............|','||    0,.D............|','||    0,..............|','||    0,...R..........|') | Set-Content -Encoding ascii movie.txt
     & $runner --new-project test.chimeraProject $Core --file "xbla=$Package" --movie movie.txt
     if ($LASTEXITCODE) { throw 'Falha ao criar projeto' }
     & $runner --project test.chimeraProject $Core --files (Split-Path -LiteralPath $Package) --cache-dir cache --frames 4 --dump XEX=loaded.bin --screenshot 0=first.tga --screenshot 3=last.tga *> run.log
@@ -19,3 +19,4 @@ try {
 } finally {
     Pop-Location
 }
+
