@@ -1,25 +1,51 @@
-# daytona_recomp para Chimera
+# Daytona USA XBLA para Chimera 414da0c9
 
 Não ofereço suporte nem me responsabilizo pelo uso do código.
 
-**Em desenvolvimento. Esta versão inspeciona o pacote XBLA e ainda não executa o jogo.** O core carrega o executável no domínio de memória XEX, em modo de leitura. Faltam a recompilação PowerPC, os serviços do ReXGlue, o renderizador, o áudio e os controles de corrida.
+Versão experimental para Windows x64. Para jogar, abra o inicializador com o Chimera de 12/12/2026 fechado. Mantenha o terminal aberto durante a partida.
 
-## Como testar
+```powershell
+pwsh -NoProfile -File ./Play.ps1 -Package "caminho do pacote LIVE original"
+```
 
-Use o Chimera Windows x64 de 12/12/2026 (414da0c9). Coloque `daytona_recomp.chimeraCore` em `cores`. Em **New Project**, escolha **Daytona USA XBLA (package inspector)** e informe o arquivo LIVE original de Daytona USA World (58410B1D, 240058368 bytes). O arquivo pode estar sem extensão. Use cima e baixo para selecionar uma entrada e esquerda e direita para mudar de página.
+O inicializador usa a instalação de 12/12 em H:, cria um projeto próprio em `build/live/play`, prepara os arquivos do pacote e inicia o auxiliar local e o Chimera com `bridge.lua`. Em uma instalação nova, compile o auxiliar primeiro. O arquivo World 58410B1D tem 240058368 bytes e pode estar sem extensão. A inicialização valida o pacote inteiro, o SHA-1 do XEX e a tabela de 79 arquivos de mídia do projeto de springah.
 
-O leitor segue as cadeias STFS do pacote original. A lista mostra 175 entradas, incluindo diretórios. OK indica que o conteúdo coincide com a referência do projeto original. READ indica leitura sem verificação de conteúdo. A validação é estrita para o SHA-1 de `default.xex` e os tamanhos e somas dos 79 arquivos da tabela de mídia. Pacotes modificados podem falhar.
+## Jogar
 
-Execute `./test.ps1 -Package "caminho do arquivo LIVE" -Core "caminho do core"` no PowerShell para criar um projeto isolado e testar a leitura e a navegação. O teste grava capturas e uma cópia do XEX em `build`. Não publique essa pasta.
+Com a janela principal do Chimera em foco, use Enter para iniciar, J para confirmar e L para voltar. No menu, selecione Arcade e confirme as opções de pista, carro e câmbio. Os controles do projeto também podem ser configurados no Chimera.
 
-## Compilação
+| Ação | Teclado pelo Lua | Controle no core |
+|---|---|---|
+| Iniciar ou pausar | Enter | Start |
+| Confirmar ou voltar | J / L | A / B |
+| Subir ou descer no menu | I / K | Up / Down |
+| Virar | A / D | Left / Right ou Steering |
+| Acelerar ou frear | W / S | RT / LT |
+| Reduzir ou subir marcha | Q / E | LB / RB |
+| Outros botões | U / O / H | X / Y / Back |
 
-O GitHub Actions usa Ubuntu 24.04, o kit miniBox d6750696 e [springah/daytona_recomp d7288bb5](https://github.com/springah/daytona_recomp/tree/d7288bb540ec604c62392ad9ced70b6e73408ab9). Baixe o artefato daytona_recomp-x86_64 e extraia o core. O pacote XBLA fica fora do repositório e da compilação.
+Feche a janela do Chimera ao terminar. Use uma sessão por vez. Os arquivos de progresso do auxiliar ficam em `build/live/play/runtime/saves`. Preserve essa pasta ao limpar artefatos.
 
-A integração usa GPLv3 ou posterior. O layout STFS foi adaptado de scripts/extract_game.py. A tabela e a soma vêm de src/dt_game_files.cpp e o SHA-1 usa src/launcher/sha1.h do projeto de springah. Os avisos e licenças estão em LICENSES.md no core.
+## Como funciona
 
-## Resultado local
+O core `daytona_recomp.chimeraCore` recebe o vídeo e o áudio do auxiliar ReXGlue por memória compartilhada local usando as funções comm.mmf do Lua. A leitura da GPU ocorre ao fim da composição do painel. O quadro transportado em BGRA mede 640 × 360 e o core exibe 960 × 540. A saída é PCM estéreo de 48 kHz. O auxiliar recebe os botões e a direção do core na consulta do controle do Xbox 360. Abrir só o core mostra o leitor do pacote.
 
-O [build 9e6c669](https://github.com/TempestWay/chimera-core-daytona_recomp/actions/runs/52669041388) passou duas vezes no runner 414da0c9 com o pacote World. O domínio XEX devolveu 2379776 bytes com SHA-1 dc1542a916016138980df77bf6ae84aca94f2d58. As capturas dos quadros 0 e 3 diferiram após os comandos e coincidiram entre as duas execuções. Este teste cobre somente o leitor e a tela de diagnóstico.
+O auxiliar executa o jogo em tempo real fora do miniBox. O estado dele fica fora dos savestates do Chimera. Pausar o emulador, avançar quadro a quadro, retroceder ou reproduzir um filme não sincroniza o auxiliar. Use Start para pausar o jogo. Não há garantia de determinismo para TAS. O Lua coloca o projeto em modo de gravação para aceitar comandos.
 
-O manifesto do upstream usa ReXGlue 0.9.3 para gerar as funções de `assets/default.xex`. O projeto nativo espera memória e serviços do kernel do Xbox 360 fornecidos pelo SDK. A integração atual termina antes da entrada PowerPC 0x82210E98. Ainda não há suporte a TAS de corridas.
+## Compilação e testes
+
+O [build do core](https://github.com/TempestWay/chimera-core-daytona_recomp/actions/runs/52670513267) usa o kit miniBox d6750696. Extraia o artefato daytona_recomp-x86_64 em cores. O auxiliar é compilado localmente com o [código de springah](https://github.com/springah/daytona_recomp/tree/d7288bb540ec604c62392ad9ced70b6e73408ab9). Use PowerShell 7.3+, Git, Python 3, Visual Studio 2022 Build Tools com LLVM x64, Windows SDK, CMake e Ninja. O script usa um checkout dedicado em ../daytona-source e aplica as adaptações nele.
+
+```powershell
+./BuildRuntime.ps1 -Package $pacote
+./Play.ps1 -Package $pacote -RaceTest
+./CheckRace.ps1
+```
+
+O teste envia comandos de teclado simulados ao mesmo mapeamento Lua usado na partida, com o piloto automático original desligado. Os registros e as capturas ficam em `build/live/test`. O verificador compara comandos recebidos, progresso da imagem e amostras PCM. Confira visualmente as capturas para distinguir uma corrida do modo de demonstração. O utilitário opcional meter.cpp mede o pico de saída do processo Chimera pelo Windows, sem gravar áudio. O teste de leitura isolada `test.ps1` usa o runner e grava uma cópia local do XEX em build.
+
+O pacote, os arquivos de mídia, o código gerado e o executável recompilado permanecem locais. A integração usa GPLv3 ou posterior. O layout STFS, a tabela de mídia e o verificador do XEX derivam de springah/daytona_recomp. Veja LICENSES.md no core e os avisos dos projetos originais.
+
+## Teste local no Chimera 414da0c9
+
+Na execução de 30/12/2026 com o core 1c87863 e GeForce RTX 4060 Ti, o roteiro entrou no Arcade, escolheu as opções padrão e iniciou uma corrida de oito voltas. As capturas do Chimera mostraram o painel completo na primeira volta, 210 km/h aos 70 segundos do roteiro e 0 km/h após a frenagem aos 95 segundos. O auxiliar recebeu Start, A, RT, esquerda, direita e LT. A contagem dos quadros produzidos pelo jogo indicou 60 fps durante 25,97 segundos de aceleração. O medidor da sessão do Chimera no Windows registrou sinal nas 100 leituras de 20 ms e pico de 0,193. O teste não avalia a fidelidade do som, um controle físico, uma corrida completa ou as outras pistas.

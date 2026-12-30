@@ -41,7 +41,7 @@ Frame* frame() {
 std::atomic<uint32_t> polls{},keys{};
 }
 
-extern "C" void daytona_picture(const uint8_t* rgba,unsigned w,unsigned h) {
+extern "C" void daytona_picture(const uint8_t* rgba,unsigned w,unsigned h,unsigned stride) {
     auto *p=frame();
     if(!p || !w || !h) return;
     static LONG seq=0;
@@ -49,7 +49,7 @@ extern "C" void daytona_picture(const uint8_t* rgba,unsigned w,unsigned h) {
     p->polls=polls.load();
     p->pad=keys.load();
     for(unsigned y=0;y<H;y++){
-        const auto* row=(const uint32_t*)rgba+((2*y+1)*h/(2*H))*w;
+        const auto* row=(const uint32_t*)rgba+((2*y+1)*h/(2*H))*stride;
         if(w==W*2) {
             for(unsigned x=0;x<W;x++) p->pixels[y][x]=row[2*x+1]|0xff000000;
         } else {
@@ -92,3 +92,9 @@ extern "C" void daytona_pad(uint8_t* dest) {
     dest[8]=uint16_t(steer)>>8;dest[9]=uint8_t(steer);
     dest[10]=(mask&1)?127:(mask&2)?128:0;
 }
+
+bool ChimeraClosing() {
+    static HANDLE stop=OpenEventW(SYNCHRONIZE,FALSE,L"DaytonaChimera12Stop");
+    return stop && WaitForSingleObject(stop,0)==WAIT_OBJECT_0;
+}
+
