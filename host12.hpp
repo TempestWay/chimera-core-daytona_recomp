@@ -46,10 +46,16 @@ static void dayFrame(Daytona12 *d,ce_session *s,bool restored) {
             auto *bytes=ce_session_save_state(s,&len);
             if(bytes && len) {
                 d->slot.assign(bytes,bytes+len);
-                d->call(&d->instance,5,nullptr,av,pad,race);
+                d->call(&d->instance,5,nullptr,d->slot.data(),reinterpret_cast<const uint8_t*>(&len),race);
             }
-        } else if(key==8 && !d->slot.empty()) {
-            if(ce_session_load_state(s,d->slot.data(),d->slot.size())==0)return;
+        } else if(key==8) {
+            int n=d->call(&d->instance,6,nullptr,nullptr,nullptr,nullptr);
+            if(n>0 && n<=128*1024*1024) {
+                d->slot.resize(static_cast<size_t>(n));
+                if(d->call(&d->instance,7,nullptr,d->slot.data(),reinterpret_cast<const uint8_t*>(&n),nullptr)
+                    && ce_session_load_state(s,d->slot.data(),d->slot.size())==0)return;
+            }
+            d->call(&d->instance,9,nullptr,nullptr,nullptr,nullptr);
         }
     }
     d->call(&d->instance,restored?2:1,nullptr,av,pad,race);
