@@ -5,7 +5,7 @@
 #include <condition_variable>
 #include <chrono>
 namespace {
-constexpr size_t raceSize=73776+252*68;
+constexpr size_t raceSize=512*1024+48;
 constexpr DWORD maxState=128*1024*1024;
 struct Blob {
     DATA_BLOB bytes{};
@@ -15,7 +15,7 @@ struct DiskSlot {
     std::vector<uint8_t> data;
     fs::path file;
     bool imported=false;
-    static constexpr uint32_t header[4]={0x58425444,0x58410B1D,0x414da0c9,2};
+    static constexpr uint32_t header[4]={0x58425444,0x58410B1D,0x414da0c9,3};
     static constexpr size_t prefix=sizeof header+raceSize;
     bool save(const uint8_t* bytes,uint64_t n,const uint8_t* race){
         if(!bytes || !n || n>maxState || !race)return false;

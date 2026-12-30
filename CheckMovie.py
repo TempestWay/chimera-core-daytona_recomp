@@ -5,7 +5,7 @@ import sys
 
 log = Path(sys.argv[1]).read_text(errors="replace")
 session = log.split("embedded " + sys.argv[2] + "\n")[-1].split("embedded ")[0]
-if session == log or "embedded " + sys.argv[2] + "\n" not in log:
+if "embedded " + sys.argv[2] + "\n" not in log:
     raise SystemExit("Session not found")
 events = {}
 for actual, sent, tick in re.findall(r"buttons (\d+) input (\d+) tick (\d+)", session.split("restore ")[0]):
@@ -25,3 +25,8 @@ for line in session.splitlines():
         print(line)
         if not line.endswith("verified 1"):
             raise SystemExit("Memory verification failed")
+divergence = re.search(r"^replay divergence .*$", session, re.M)
+if divergence:
+    raise SystemExit(divergence.group(0))
+if "replay match " not in session:
+    print("No replay comparison recorded. Determinism not tested.")

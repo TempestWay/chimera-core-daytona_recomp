@@ -24,6 +24,9 @@ struct Session {
     Region av{local().av},pad{local().pad},race{local().race},load{local().load},sync{local().sync},request{local().request};
     std::ofstream log;
     std::vector<uint8_t> video=std::vector<uint8_t>(954436),snapshot=std::vector<uint8_t>(raceSize);
+    struct Mark { uint32_t seq{}, mask{}; uint8_t tag[32]{}; };
+    std::vector<Mark> history=std::vector<Mark>(4096);
+    uint32_t replayEnd{};
     uint32_t tick{},lastSeq{},lastButtons{};
     bool f5{},f8{},wasFocused{},discardQueuedPicture{};
     unsigned notice{};
@@ -36,7 +39,7 @@ struct Session {
         root=fs::path(exe).parent_path();
         dir=root/L"Data"/L"Daytona";
         fs::create_directories(dir);
-        disk.file=dir/L"Daytona-World-v2.state";
+        disk.file=dir/L"Daytona-World-v3.state";
         log.open(dir/L"session.log",std::ios::app);
         log<<"embedded "<<GetCurrentProcessId()<<std::endl;
         static std::once_flag launch;
@@ -91,7 +94,8 @@ struct Session {
             }
             LONG id=value(1)+1;
             memcpy(load.p,state,raceSize);
-            gate.pending=disk.imported;
+            bool fromFile=disk.imported;
+            gate.pending=fromFile;
             if(gate.pending)memcpy(gate.expected,disk.data.data()+sizeof DiskSlot::header,raceSize);
             disk.imported=false;
             InterlockedExchange(reinterpret_cast<LONG*>(request.p),id);
@@ -101,6 +105,7 @@ struct Session {
             bool ok=gate.ready.wait_for(hold,std::chrono::milliseconds(250),arrived)
                 && value(1)==id && value(2)==1 && uint32_t(value(0))==word(state,1)
                 && !memcmp(state,race.p,raceSize);
+            replayEnd=ok && !fromFile ? lastSeq : 0;
             discardQueuedPicture=ok;
             color=ok?0xff469aff:0xffdf3948;notice=45;
             log<<"restore "<<word(state,1)<<" ack "<<value(1)<<" result "<<value(2)<<" video "<<value(0)<<" verified "<<ok<<std::endl;
@@ -118,6 +123,15 @@ struct Session {
             memcpy(video.data(),av.p,954436);
             if(uint32_t(value(0))!=seq || word(snapshot.data(),1)!=seq || word(video.data())!=seq ||
                word(video.data()+954432)!=seq)continue;
+            auto& m=history[seq%history.size()];
+            auto* tag=snapshot.data()+raceSize-32;
+            if(replayEnd && seq<=replayEnd && m.seq==seq) {
+                if(m.mask!=word(video.data(),3) || memcmp(m.tag,tag,32)) {
+                    log<<"replay divergence "<<seq<<" buttons "<<word(video.data(),3)<<" expected "<<m.mask<<std::endl;
+                    replayEnd=0;
+                } else if(seq==replayEnd || seq%300==0)log<<"replay match "<<seq<<std::endl;
+            }
+            m.seq=seq;m.mask=word(video.data(),3);memcpy(m.tag,tag,32);
             if(discardQueuedPicture){
                 // The asynchronous renderer still has one pre-load scene.
                 // Retain the loaded pixels for this swap, but advance audio,

@@ -13,16 +13,16 @@ Configure o P1 em Config no Chimera. A DLL usa exclusivamente o que o core receb
 ## Salvar a corrida e voltar depois de fechar o Chimera
 
 1. Entre em Arcade → Normal → Beginner → 8 voltas → Automatic. Espere a largada.
-2. Pressione **F5** com a corrida em andamento. A barra verde indica gravação. Cada gravação substitui o único estado em `Data/Daytona/Daytona-World-v2.state`. O Windows protege o arquivo com DPAPI. Use a mesma conta e a mesma máquina.
+2. Pressione **F5** com a corrida em andamento. A barra verde indica gravação. Cada gravação substitui o único estado em `Data/Daytona/Daytona-World-v3.state`. O Windows protege o arquivo com DPAPI. Use a mesma conta e a mesma máquina.
 3. Feche o Chimera. Reabra o projeto pelo menu, entre na mesma corrida e espere a largada. Pressione **F8**. A barra azul indica restauração. Vermelho indica indisponibilidade ou falha. Reserve F5 e F8 se usar branches do TAStudio.
 
 O carregamento exige uma corrida ativa. A detecção de atividade não identifica a pista. Não carregue em outra pista, no título ou na demonstração. Só a configuração acima foi testada.
 
-O adaptador usa `ce_session_save_state` e `ce_session_load_state` do Chimera e restaura 72 KiB da área de corrida e os campos numéricos e de texto de 252 registros do painel na thread do jogo. Durante a primeira troca de imagem após a carga, mantém a imagem salva para descartar a cena antiga na fila da GPU. A música e o mixer continuam ao vivo. O estado interno da GPU e das threads do sistema não é restaurado. Não há garantia de reprodução determinística.
+O adaptador usa `ce_session_save_state` e `ce_session_load_state` do Chimera e restaura 1 MiB da memória de trabalho do jogo e os campos numéricos e de texto de 252 registros do painel na thread do jogo. Durante a primeira troca de imagem após a carga, mantém a imagem salva para descartar a cena antiga na fila da GPU. A música e o mixer continuam ao vivo. O estado interno da GPU e das threads do sistema não é restaurado. Não há garantia de reprodução determinística.
 
-Ao pausar no Chimera o jogo aguarda o próximo avanço. Para voltar também o cursor do filme, use um branch do TAStudio dentro da mesma sessão de corrida. F5 e F8 controlam um ponto de corrida independente do cursor. O arquivo da primeira versão permanece separado e não é carregado pela v2.
+Ao pausar no Chimera o jogo aguarda o próximo avanço. Para voltar também o cursor do filme, use um branch do TAStudio dentro da mesma sessão de corrida. F5 e F8 controlam um ponto de corrida independente do cursor. Os arquivos anteriores ficam separados e não são carregados pela v3. O formato agrupa a memória em blocos de 64 bytes e armazena apenas os blocos não vazios. Se a representação não couber em 512 KiB, o estado fica indisponível e a última gravação é preservada.
 
-**Limite observado no TAStudio.** Ao voltar do segundo giro ao branch no quadro 3746, o cursor, o painel e o carro voltaram juntos. Os comandos de direção e freio seguintes chegaram nos mesmos quadros ao jogo. Na repetição o carro parou antes da faixa que havia cruzado na primeira execução. O teste de entrada não garante a reprodução da física. Evite depender desta versão para sincronizar um TAS.
+**Limite observado no TAStudio.** No teste da v3, o branch do quadro 4151 voltou à primeira volta a 182 km/h, com 38 segundos restantes. A comparação detectou divergência no quadro seguinte com RT pressionado nas duas execuções. A primeira volta levou 29,45 s e 29,87 s ao repetir o mesmo filme. Evite depender desta versão para sincronizar um TAS. O log compara os dados capturados com o histórico recente de até 4096 quadros. Uma diferença após editar entradas pode ser intencional.
 
 ## Repetir o teste de entradas
 

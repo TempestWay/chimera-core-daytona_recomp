@@ -8,17 +8,20 @@
 namespace {
 struct Range {uint32_t start, size;};
 constexpr Range regions[]={
-    {0x83253000,0x12000}, // Arcade work area, car and physics records
+    {0x83252EF0,0x100000}, // Arcade work area, car and physics records
     {0x82B35E28,252*68}, // HUD sprite slots, including lap history
 };
-constexpr size_t usedBytes=[] {size_t n=0;for(auto r:regions)n+=r.size;return n;}();
+constexpr size_t usedBytes=512*1024;
+constexpr size_t block=64, bitmap=regions[0].size/block/8;
+constexpr size_t payload=bitmap+regions[1].size;
+static_assert(payload<usedBytes);
 struct Race {
     uint32_t magic, video, poll, active;
     uint8_t data[usedBytes];
     uint8_t signature[32];
 
 };
-static_assert(sizeof(Race)==90912);
+static_assert(sizeof(Race)==usedBytes+48);
 struct Sync {volatile LONG published,ack,status,ready;};
 struct Request {volatile LONG id;};
 static LONG pictureNumber;
@@ -51,27 +54,49 @@ static bool canCopy(uint8_t* base) {
     }
     return true;
 }
-static void transfer(uint8_t* base,Race& r,bool load) {
-    auto* cursor=r.data;
-    for(auto region:regions) {
-        if(region.start==0x82B35E28) {
-            // Numeric sprite and text only. Entity keys and transforms belong
-            // to the live scene and can change as speed digits appear/disappear.
-            for(size_t i=0;i<region.size;i+=68) {
-                auto* slot=base+region.start+i;
-                if(load) {
-                    memcpy(slot+4,cursor+i+4,4);
-                    memcpy(slot+40,cursor+i+40,16);
-                } else {
-                    memset(cursor+i,0,68);
-                    memcpy(cursor+i+4,slot+4,4);
-                    memcpy(cursor+i+40,slot+40,16);
-                }
-            }
-        } else if(load) memcpy(base+region.start,cursor,region.size);
-        else memcpy(cursor,base+region.start,region.size);
-        cursor+=region.size;
+static bool transfer(uint8_t* base,Race& r,bool load) {
+    // The emulated Model 2 work RAM is 1 MiB. Store nonzero cache lines
+    // inside the fixed miniBox domain, rejecting overflow before any write.
+    auto* ram=base+regions[0].start;
+    auto* tail=r.data+payload;
+    auto* end=r.data+usedBytes;
+    constexpr uint8_t zeros[block]{};
+    if(!load) memset(r.data,0,usedBytes);
+    else {
+        size_t count=0;
+        for(size_t j=0;j<bitmap;j++)count+=std::popcount(unsigned(r.data[j]));
+        if(count>(usedBytes-payload)/block)return false;
     }
+    for(size_t i=0;i<regions[0].size/block;i++){
+        auto* line=ram+i*block;
+        auto& flags=r.data[i/8];
+        uint8_t bit=1u<<(i%8);
+        if(load){
+            if(flags&bit){memcpy(line,tail,block);tail+=block;}
+            else memset(line,0,block);
+        }else if(memcmp(line,zeros,block)){
+            if(end-tail<block)return false;
+            flags|=bit;
+            memcpy(tail,line,block);
+            tail+=block;
+        }
+    }
+    auto* cursor=r.data+bitmap;
+    auto region=regions[1];
+    // Numeric sprite and text only. Entity keys and transforms belong
+    // to the live scene and can change as speed digits appear/disappear.
+    for(size_t i=0;i<region.size;i+=68) {
+        auto* slot=base+region.start+i;
+        if(load) {
+            memcpy(slot+4,cursor+i+4,4);
+            memcpy(slot+40,cursor+i+40,16);
+        } else {
+            memset(cursor+i,0,68);
+            memcpy(cursor+i+4,slot+4,4);
+            memcpy(cursor+i+40,slot+40,16);
+        }
+    }
+    return true;
 }
 }
 extern "C" void daytona_checkpoint(uint8_t* base) {
@@ -88,19 +113,21 @@ extern "C" void daytona_checkpoint(uint8_t* base) {
     // Require sustained activity, not just a level-load burst. Invalidate
     // a checkpoint after leaving the race or a long in-game pause.
     static uint32_t generation=0, running=0, still=0;
+    static uint8_t previous[0x8000]{};
     unsigned changes=0;
     for(unsigned i=0x5000;i<0xd000 && changes<128;i++)
-        changes+=temp.data[i]!=base[regions[0].start+i];
+        changes+=previous[i-0x5000]!=base[regions[0].start+i];
+    memcpy(previous,base+regions[0].start+0x5000,sizeof previous);
     if(changes>=128) {
         if(running==0) ++generation;
         if(running<90) ++running;
         still=0;
     } else if(++still>180) running=0;
     temp.active=running>=90 && dt_aspect::RaceHudIsUp() ? generation : 0;
-    temp.magic=0x44545332;
+    temp.magic=0x44545333;
     temp.video=pictureNumber;
     temp.poll=polls.load();
-    transfer(base,temp,false);
+    if(!transfer(base,temp,false))temp.active=0;
     if(!authRace(temp,false)){InterlockedExchange(&sync->status,-3);return;}
     InterlockedExchange(&sync->published,0);
     memcpy(snap,&temp,sizeof temp);
@@ -113,13 +140,11 @@ extern "C" void daytona_checkpoint(uint8_t* base) {
         last=id;
         static Race incoming{};
         memcpy(&incoming,restore,sizeof incoming);
-        bool valid=incoming.magic==0x44545332 && incoming.active!=0 &&
+        bool valid=incoming.magic==0x44545333 && incoming.active!=0 &&
             temp.active!=0 && ((incoming.active==temp.active && authRace(incoming,true))
             || daytona_import(&incoming,sizeof incoming));
         if(valid){
-            transfer(base,incoming,true);
-            transfer(base,temp,false);
-            valid=!memcmp(temp.data,incoming.data,usedBytes);
+            valid=transfer(base,incoming,true) && transfer(base,temp,false) && !memcmp(temp.data,incoming.data,usedBytes);
             temp=incoming;
             pictureNumber=temp.video;
             polls=temp.poll;
