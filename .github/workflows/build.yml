@@ -1,5 +1,5 @@
-name: Daytona miniBox
-on: [push, workflow_dispatch]
+name: Legacy bridge (manual only)
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
@@ -29,4 +29,3 @@ jobs:
           name: daytona_recomp-x86_64
           path: build/daytona_recomp.chimeraCore
           if-no-files-found: error
-

@@ -1,8 +1,5 @@
-name: Daytona host 414da0c9
-on:
-  push:
-    paths: ['host12.py', 'host12.hpp', '.github/workflows/host12.yml']
-  workflow_dispatch:
+name: Legacy host (manual only)
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
