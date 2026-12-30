@@ -49,3 +49,9 @@ O pacote, os arquivos de mídia, o código gerado e o executável recompilado pe
 ## Teste local no Chimera 414da0c9
 
 Na execução de 30/12/2026 com o core 1c87863 e GeForce RTX 4060 Ti, o roteiro entrou no Arcade, escolheu as opções padrão e iniciou uma corrida de oito voltas. As capturas do Chimera mostraram o painel completo na primeira volta, 210 km/h aos 70 segundos do roteiro e 0 km/h após a frenagem aos 95 segundos. O auxiliar recebeu Start, A, RT, esquerda, direita e LT. A contagem dos quadros produzidos pelo jogo indicou 60 fps durante 25,97 segundos de aceleração. O medidor da sessão do Chimera no Windows registrou sinal nas 100 leituras de 20 ms e pico de 0,193. O teste não avalia a fidelidade do som, um controle físico, uma corrida completa ou as outras pistas.
+
+## Teste de SaveState em memória
+
+**Falhou para a corrida.** O teste no 414da0c9 salvou no quadro 4201 a 228 km/h com 46 segundos no relógio. Após 480 quadros e a frenagem, o Lua carregou o estado. O miniBox voltou ao quadro 4201 e ao contador de vídeo 4391. No primeiro quadro seguinte, o contador veio do ReXGlue em 4911, o carro estava parado e restavam 37 segundos. A posição, o áudio e a simulação do auxiliar continuam na linha do tempo atual. Não use o SaveState para guardar progresso.
+
+Para repetir, execute `./Play.ps1 -Package $pacote -StateTest` com o Chimera fechado. A sessão visível usa `build/live/state`, deixa o jogo pausado no menu e devolve os comandos ao teclado. Em outro terminal, execute `./CheckState.ps1`. O código de saída 1 indica que a restauração completa falhou. As capturas mostram os contadores do Chimera, do core, do vídeo, do áudio e das leituras de controle no nome do arquivo. O roteiro usa memorysavestate.savecorestate e memorysavestate.loadcorestate. Nenhum estado em disco foi testado.

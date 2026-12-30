@@ -1,7 +1,9 @@
 param([Parameter(Mandatory)][string]$Package,
       [string]$Runtime="$PSScriptRoot/../daytona-source/out/build/win-amd64-release/daytona.exe",
       [string]$Core='H:\EMULADORES\chimera Nightly 2026-12-12 (414da0c9)\cores\daytona_recomp.chimeraCore',
-      [switch]$RaceTest)
+      [switch]$RaceTest,
+      [switch]$StateTest)
+if($RaceTest -and $StateTest){throw 'Select one test only'}
 $ErrorActionPreference='Stop'
 $ch='H:\EMULADORES\chimera Nightly 2026-12-12 (414da0c9)'
 $Package=(Resolve-Path -LiteralPath $Package).Path
@@ -9,7 +11,7 @@ $Runtime=(Resolve-Path -LiteralPath $Runtime).Path
 $Core=(Resolve-Path -LiteralPath $Core).Path
 if((Get-FileHash -LiteralPath $Package).Hash -ne 'DB2381451A15A4E537154712213A0309E9DDC33D20BDC03421D80C9939893CEF'){throw 'Expected original World XBLA 58410B1D'}
 $base=New-Item -ItemType Directory -Force "$PSScriptRoot/build/live"
-$session=New-Item -ItemType Directory -Force "$base/$(if($RaceTest){'test'}else{'play'})"
+$session=New-Item -ItemType Directory -Force "$base/$(if($RaceTest){'test'}elseif($StateTest){'state'}else{'play'})"
 $rom=Join-Path $session.FullName '58410B1D.xbla'
 if(!(Test-Path $rom)){Copy-Item -LiteralPath $Package -Destination $rom}
 if((Get-FileHash $rom).Hash -ne (Get-FileHash $Package).Hash){throw 'Wrong local copy'}
@@ -21,12 +23,13 @@ if(!(Test-Path $project)){
 }
 $script="$PSScriptRoot/bridge.lua"
 $style='Normal'
-if($RaceTest){
+if($RaceTest -or $StateTest){
     $output=New-Item -ItemType Directory "$session/$(Get-Date -Format yyyyMMdd-HHmmss-fff)"
     $script="$output/race.lua"
-    (Get-Content "$PSScriptRoot/race.lua" -Raw).Replace('@OUT@',$output.FullName.Replace('\','/')) |Set-Content $script -Encoding ascii
+    $scenario=if($StateTest){'state.lua'}else{'race.lua'}
+    (Get-Content "$PSScriptRoot/$scenario" -Raw).Replace('@OUT@',$output.FullName.Replace('\','/')) |Set-Content $script -Encoding ascii
     Get-Content "$PSScriptRoot/bridge.lua" | Add-Content $script -Encoding ascii
-    $style='Hidden'
+    if($RaceTest){$style='Hidden'}
     Write-Output $output.FullName
 }
 $mm=[IO.MemoryMappedFiles.MemoryMappedFile]
