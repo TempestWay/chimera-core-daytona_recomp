@@ -2,6 +2,31 @@
 
 Não ofereço suporte nem me responsabilizo pelo uso do código.
 
+## Abrir pelo menu do Chimera de 12/12
+
+Use o **chimera.exe da cópia isolada Chimera-Daytona-12-12**. Selecione **File → Recent Projects → Daytona USA.chimeraProject**. Também é possível usar **File → Open Project** e selecionar o projeto em Movies. Para criar outro projeto, use File → New Chimera Project → Games → daytona_recomp e adicione o arquivo LIVE World 58410B1D. Se o projeto começar pausado, pressione Pause e clique no jogo.
+
+O menu inicia a partida sem scripts. A biblioteca de sessão dessa cópia carrega Daytona12.dll e gerencia um processo ReXGlue local separado, oculto e encerrado junto com o projeto. Os arquivos de jogo preparados, os dados de progresso e session.log ficam em Data/Daytona. Use uma sessão por vez. O core isoladamente na distribuição original exibe o inspetor de pacote.
+
+Com a janela principal em foco, pressione Enter na tela de título e J para confirmar. Use A e D para virar, W para acelerar, S para frear e Enter para pausar. C alterna a aceleração contínua. Frear também cancela esse modo.
+
+**F5** guarda um estado em memória durante a corrida. **F8** restaura o último estado válido. Uma barra verde indica que o estado foi salvo, azul indica restauração e vermelha indica indisponibilidade ou falha. Reserve essas teclas para o jogo se usar as funções de branches do TAStudio. A restauração usa ce_session_save_state e ce_session_load_state e sincroniza a área Race com a thread do jogo. O cursor do TAStudio continua avançando. As entradas de teclado adicionais do adaptador não ficam registradas no filme. O áudio continua em tempo real. O estado só vale na mesma corrida e sessão e uma pausa longa pode invalidá-lo. Após retomar, salve de novo. Não use como gravação permanente.
+
+No teste de 30/12/2026, o projeto abriu por Recent Projects e entrou no modo Arcade, Beginner, oito voltas e câmbio automático. O F5 guardou o quadro 3359. Depois de o carro parar, o F8 restaurou a corrida duas vezes. Em ambos os casos, o motor confirmou a carga e publicou o quadro 3360. A primeira carga mostrou o carro passando de 0 km/h e 43 segundos para 177 km/h e 47 segundos após a retomada.
+
+## Montar outra cópia isolada
+
+O fluxo host12.yml compila libchimera.dll a partir do commit 414da0c9 do Chimera com host12.py e host12.hpp. O adaptador aceita o [artefato exato do core](https://github.com/TempestWay/chimera-core-daytona_recomp/actions/runs/52674792237) e o pacote World identificados pelos hashes em host12.hpp. Compilar um novo core exige atualizar a identificação e recompilar o motor. Preserve a instalação original.
+
+1. Copie o executável, bibliotecas, temas, licenças e binários de 12/12 para outra pasta, sem copiar Data ou settings.json. Instale o artefato do core em cores e o motor modificado em lib dessa nova pasta.
+2. Compile o runtime local com BuildRuntime.ps1 e copie daytona.exe para lib/DaytonaRuntime da cópia.
+3. No ambiente x64 do Visual Studio, compile com `cl /std:c++17 /O2 /MT /EHsc /LD Daytona12.cpp user32.lib` e coloque Daytona12.dll em lib.
+4. Na pasta Data/Daytona da cópia, use daytona.ini com resolution = 640x360 e startup_hint = false. Desmarque Start Paused nas preferências do Chimera se quiser iniciar em execução.
+
+## Alternativa anterior para diagnóstico com Lua
+
+As instruções restantes descrevem o método antigo, usado para comparação e testes automatizados. Não execute junto com a cópia integrada.
+
 Versão experimental para Windows x64. Para jogar, abra o inicializador com o Chimera de 12/12/2026 fechado. Mantenha o terminal aberto durante a partida.
 
 ```powershell
