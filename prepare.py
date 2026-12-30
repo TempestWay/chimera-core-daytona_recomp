@@ -65,3 +65,7 @@ patch(plume,"    // Between two guest frames: the one moment the frame target ca
     // Between two guest frames: the one moment the frame target can change""")
 
 
+shutil.copyfile(Path(__file__).with_name("checkpoint.h"),root/"src/checkpoint.h")
+patch("src/dt_fps_blend.cpp","REX_HOOK_RAW(sub_8219B320) {",'''extern "C" void daytona_checkpoint(uint8_t*);
+REX_HOOK_RAW(sub_8219B320) {
+    daytona_checkpoint(base);''')

@@ -2,7 +2,7 @@ param([Parameter(Mandatory)][string]$Package,
       [string]$Runtime="$PSScriptRoot/../daytona-source/out/build/win-amd64-release/daytona.exe",
       [string]$Core='H:\EMULADORES\chimera Nightly 2026-12-12 (414da0c9)\cores\daytona_recomp.chimeraCore',
       [switch]$RaceTest,
-      [switch]$StateTest)
+      [switch]$StateTest,[switch]$FinishTest)
 if($RaceTest -and $StateTest){throw 'Select one test only'}
 $ErrorActionPreference='Stop'
 $ch='H:\EMULADORES\chimera Nightly 2026-12-12 (414da0c9)'
@@ -28,6 +28,7 @@ if($RaceTest -or $StateTest){
     $script="$output/race.lua"
     $scenario=if($StateTest){'state.lua'}else{'race.lua'}
     (Get-Content "$PSScriptRoot/$scenario" -Raw).Replace('@OUT@',$output.FullName.Replace('\','/')) |Set-Content $script -Encoding ascii
+    if($FinishTest){"autoCloseState=true"|Add-Content $script -Encoding ascii}
     Get-Content "$PSScriptRoot/bridge.lua" | Add-Content $script -Encoding ascii
     if($RaceTest){$style='Hidden'}
     Write-Output $output.FullName
@@ -35,6 +36,12 @@ if($RaceTest -or $StateTest){
 $mm=[IO.MemoryMappedFiles.MemoryMappedFile]
 $video=$mm::CreateNew('DaytonaChimera12AV',954436)
 $pad=$mm::CreateNew('DaytonaChimera12Pad',32)
+$maps=@(
+    $mm::CreateNew('DaytonaChimera12Race',73776)
+    $mm::CreateNew('DaytonaChimera12Load',73776)
+    $mm::CreateNew('DaytonaChimera12Sync',16)
+    $mm::CreateNew('DaytonaChimera12Request',4)
+)
 $view=$pad.CreateViewAccessor()
 $av=$video.CreateViewAccessor()
 $stop=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,'DaytonaChimera12Stop')
@@ -74,7 +81,6 @@ try {
         $null=$stop.Set()
         if(!$gameProcess.WaitForExit(4000)){Stop-Process -InputObject $gameProcess}
     }
-    if($RaceTest -and $app -and !$app.HasExited){Stop-Process -InputObject $app}
-    $stop.Dispose();$av.Dispose();$view.Dispose();$video.Dispose();$pad.Dispose()
+    if(($RaceTest -or $FinishTest) -and $app -and !$app.HasExited){Stop-Process -InputObject $app}
+    $maps | ForEach-Object {$_.Dispose()};$stop.Dispose();$av.Dispose();$view.Dispose();$video.Dispose();$pad.Dispose()
 }
-

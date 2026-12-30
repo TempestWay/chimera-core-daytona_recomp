@@ -41,10 +41,11 @@ Frame* frame() {
 std::atomic<uint32_t> polls{},keys{};
 }
 
+#include "checkpoint.h"
 extern "C" void daytona_picture(const uint8_t* rgba,unsigned w,unsigned h,unsigned stride) {
     auto *p=frame();
     if(!p || !w || !h) return;
-    static LONG seq=0;
+    LONG& seq=pictureNumber;
     InterlockedExchange(&p->sequence,++seq);
     p->polls=polls.load();
     p->pad=keys.load();
@@ -97,4 +98,3 @@ bool ChimeraClosing() {
     static HANDLE stop=OpenEventW(SYNCHRONIZE,FALSE,L"DaytonaChimera12Stop");
     return stop && WaitForSingleObject(stop,0)==WAIT_OBJECT_0;
 }
-
