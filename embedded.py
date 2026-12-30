@@ -45,11 +45,9 @@ bridge=bridge[:bridge.index('template<class T>')]+'''template<class T> T* sectio
 '''+bridge[bridge.index('Frame* frame()'):]
 bridge=bridge[:bridge.index('bool ChimeraClosing()')]+'''bool ChimeraClosing(){return false;}
 '''
-bridge='extern "C" void* daytona_local(const wchar_t*);\nextern "C" bool daytona_import(const void*,unsigned long long);\n'+bridge
+bridge='extern "C" void* daytona_local(const wchar_t*);\nextern "C" bool daytona_wait();\nextern "C" bool daytona_import(const void*,unsigned long long);\n'+bridge
 if (root/'src/chimera_bridge.cpp').read_text()!=bridge:(root/'src/chimera_bridge.cpp').write_text(bridge)
 cp=(here/'checkpoint.h').read_text()
-cp=cp.replace('incoming.active==temp.active && authRace(incoming,true);','''temp.active!=0 && ((incoming.active==temp.active && authRace(incoming,true))
-        || daytona_import(&incoming,sizeof incoming));''')
 if (root/'src/checkpoint.h').read_text()!=cp:(root/'src/checkpoint.h').write_text(cp)
 
 replace(sdk/'core/filesystem_win.cpp','''  wchar_t* path;

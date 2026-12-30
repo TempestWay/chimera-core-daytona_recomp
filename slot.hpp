@@ -2,8 +2,10 @@
 // The fixed race copy binds the external restore to the exact miniBox data.
 #include <dpapi.h>
 #include <mutex>
+#include <condition_variable>
+#include <chrono>
 namespace {
-constexpr size_t raceSize=73776;
+constexpr size_t raceSize=73776+252*68;
 constexpr DWORD maxState=128*1024*1024;
 struct Blob {
     DATA_BLOB bytes{};
@@ -13,7 +15,7 @@ struct DiskSlot {
     std::vector<uint8_t> data;
     fs::path file;
     bool imported=false;
-    static constexpr uint32_t header[4]={0x58425444,0x58410B1D,0x414da0c9,1};
+    static constexpr uint32_t header[4]={0x58425444,0x58410B1D,0x414da0c9,2};
     static constexpr size_t prefix=sizeof header+raceSize;
     bool save(const uint8_t* bytes,uint64_t n,const uint8_t* race){
         if(!bytes || !n || n>maxState || !race)return false;
@@ -52,7 +54,10 @@ struct DiskSlot {
 // Private lifetime storage: the game threads never access a mapping shared
 // with another process. Only a verified file can authorize a cross-boot copy.
 struct Local {
-    std::mutex lock;
+    std::mutex clock;
+    std::condition_variable ready;
+    bool parked=false;
+    int command=0;
     alignas(16) uint8_t av[954436]{},pad[32]{},race[raceSize]{},load[raceSize]{},sync[16]{},request[4]{};
     bool pending=false;
     uint8_t expected[raceSize]{};
@@ -71,8 +76,18 @@ extern "C" void* daytona_local(const wchar_t* name){
 }
 extern "C" bool daytona_import(const void* p,unsigned long long n){
     Local& a=local();
-    std::lock_guard guard(a.lock);
+    std::lock_guard guard(a.clock);
     bool ok=a.pending && n==raceSize && !memcmp(p,a.expected,raceSize);
     a.pending=false;
     return ok;
+}
+extern "C" bool daytona_wait(){
+    auto& a=local();
+    std::unique_lock hold(a.clock);
+    a.parked=true;
+    a.ready.notify_all();
+    a.ready.wait(hold,[&]{return a.command!=0;});
+    bool restore=a.command==2;
+    a.command=0;
+    return restore;
 }

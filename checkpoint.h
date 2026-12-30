@@ -1,6 +1,7 @@
 // Included by the local ReXGlue integration. Keep OS threads, GPU resources,
 // file handles and mixer queues live. Only the game thread accesses these ranges.
 #include <bcrypt.h>
+#include "dt_aspect.h"
 #include <cstddef>
 
 #pragma comment(lib, "bcrypt.lib")
@@ -8,6 +9,7 @@ namespace {
 struct Range {uint32_t start, size;};
 constexpr Range regions[]={
     {0x83253000,0x12000}, // Arcade work area, car and physics records
+    {0x82B35E28,252*68}, // HUD sprite slots, including lap history
 };
 constexpr size_t usedBytes=[] {size_t n=0;for(auto r:regions)n+=r.size;return n;}();
 struct Race {
@@ -16,7 +18,7 @@ struct Race {
     uint8_t signature[32];
 
 };
-static_assert(sizeof(Race)==73776);
+static_assert(sizeof(Race)==90912);
 struct Sync {volatile LONG published,ack,status,ready;};
 struct Request {volatile LONG id;};
 static LONG pictureNumber;
@@ -52,7 +54,21 @@ static bool canCopy(uint8_t* base) {
 static void transfer(uint8_t* base,Race& r,bool load) {
     auto* cursor=r.data;
     for(auto region:regions) {
-        if(load) memcpy(base+region.start,cursor,region.size);
+        if(region.start==0x82B35E28) {
+            // Numeric sprite and text only. Entity keys and transforms belong
+            // to the live scene and can change as speed digits appear/disappear.
+            for(size_t i=0;i<region.size;i+=68) {
+                auto* slot=base+region.start+i;
+                if(load) {
+                    memcpy(slot+4,cursor+i+4,4);
+                    memcpy(slot+40,cursor+i+40,16);
+                } else {
+                    memset(cursor+i,0,68);
+                    memcpy(cursor+i+4,slot+4,4);
+                    memcpy(cursor+i+40,slot+40,16);
+                }
+            }
+        } else if(load) memcpy(base+region.start,cursor,region.size);
         else memcpy(cursor,base+region.start,region.size);
         cursor+=region.size;
     }
@@ -80,8 +96,8 @@ extern "C" void daytona_checkpoint(uint8_t* base) {
         if(running<90) ++running;
         still=0;
     } else if(++still>180) running=0;
-    temp.active=running>=90 ? generation : 0;
-    temp.magic=0x44545331;
+    temp.active=running>=90 && dt_aspect::RaceHudIsUp() ? generation : 0;
+    temp.magic=0x44545332;
     temp.video=pictureNumber;
     temp.poll=polls.load();
     transfer(base,temp,false);
@@ -91,22 +107,27 @@ extern "C" void daytona_checkpoint(uint8_t* base) {
     InterlockedExchange(&sync->ready,temp.active ? 2 : 1);
     InterlockedExchange(&sync->published,pictureNumber);
 
-    // Lua commits a request only after copying the complete saved Race domain.
-    LONG id=request->id;
-    if(!id || id==last) return;
-    last=id;
-    static Race incoming{};
-    memcpy(&incoming,restore,sizeof incoming);
-    bool valid=incoming.magic==0x44545331 && incoming.active!=0 &&
-        incoming.active==temp.active && authRace(incoming,true);
-    if(valid){
-        transfer(base,incoming,true);
-        temp=incoming;
-        pictureNumber=temp.video;
-        polls=temp.poll;
-        keys=0;
-        InterlockedExchange(&sync->published,0);
+    while(daytona_wait()) {
+        LONG id=request->id;
+        if(!id || id==last) continue;
+        last=id;
+        static Race incoming{};
+        memcpy(&incoming,restore,sizeof incoming);
+        bool valid=incoming.magic==0x44545332 && incoming.active!=0 &&
+            temp.active!=0 && ((incoming.active==temp.active && authRace(incoming,true))
+            || daytona_import(&incoming,sizeof incoming));
+        if(valid){
+            transfer(base,incoming,true);
+            transfer(base,temp,false);
+            valid=!memcmp(temp.data,incoming.data,usedBytes);
+            temp=incoming;
+            pictureNumber=temp.video;
+            polls=temp.poll;
+            keys=0;
+            memcpy(snap,&temp,sizeof temp);
+            InterlockedExchange(&sync->published,pictureNumber);
+        }
+        InterlockedExchange(&sync->status,valid?1:-1);
+        InterlockedExchange(&sync->ack,id);
     }
-    InterlockedExchange(&sync->status,valid?1:-1);
-    InterlockedExchange(&sync->ack,id);
 }

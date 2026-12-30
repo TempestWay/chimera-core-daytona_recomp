@@ -8,19 +8,31 @@ Use o **chimera.exe da cópia isolada Chimera-Daytona-12-12**. Selecione **File 
 
 O Chimera carrega o ReXGlue dentro de `chimera.exe` por meio de `lib/Daytona12.dll`. O jogo dispensa inicializador, Lua e daytona.exe. Use uma sessão por processo. Feche a janela inteira antes de iniciar outra sessão. Com a biblioteca original do Chimera, o core mostra apenas o inspetor de pacote.
 
-Com a janela principal em foco, pressione Enter na tela de título e J para confirmar. Use A e D para virar, W para acelerar, S para frear e Enter para pausar. C alterna a aceleração contínua. Frear também cancela esse modo.
+Configure o P1 em Config no Chimera. A DLL usa exclusivamente o que o core recebe do Chimera. No projeto local de teste, Z é Start, G confirma, H volta, W/S navegam, A/D viram, K acelera (RT) e I freia (LT). As associações dependem das preferências da instalação. No TAStudio, ative Recording mode para gravar entradas ao vivo. Em reprodução, os comandos vêm do filme. O atalho de aceleração contínua C foi removido.
 
 ## Salvar a corrida e voltar depois de fechar o Chimera
 
 1. Entre em Arcade → Normal → Beginner → 8 voltas → Automatic. Espere a largada.
-2. Pressione **F5** com a corrida em andamento. A barra verde indica gravação. Cada gravação substitui o único estado em `Data/Daytona/Daytona-World.state`. O Windows protege o arquivo com DPAPI. Use a mesma conta e a mesma máquina.
+2. Pressione **F5** com a corrida em andamento. A barra verde indica gravação. Cada gravação substitui o único estado em `Data/Daytona/Daytona-World-v2.state`. O Windows protege o arquivo com DPAPI. Use a mesma conta e a mesma máquina.
 3. Feche o Chimera. Reabra o projeto pelo menu, entre na mesma corrida e espere a largada. Pressione **F8**. A barra azul indica restauração. Vermelho indica indisponibilidade ou falha. Reserve F5 e F8 se usar branches do TAStudio.
 
 O carregamento exige uma corrida ativa. A detecção de atividade não identifica a pista. Não carregue em outra pista, no título ou na demonstração. Só a configuração acima foi testada.
 
-O adaptador usa `ce_session_save_state` e `ce_session_load_state` do Chimera e restaura 72 KiB da área Race na thread do jogo. A música e o mixer continuam ao vivo. A GPU, as threads do sistema e o cursor do TAStudio não retrocedem. As teclas adicionais do adaptador não ficam no filme. Não há garantia de reprodução determinística.
+O adaptador usa `ce_session_save_state` e `ce_session_load_state` do Chimera e restaura 72 KiB da área de corrida e os campos numéricos e de texto de 252 registros do painel na thread do jogo. Durante a primeira troca de imagem após a carga, mantém a imagem salva para descartar a cena antiga na fila da GPU. A música e o mixer continuam ao vivo. O estado interno da GPU e das threads do sistema não é restaurado. Não há garantia de reprodução determinística.
 
-No teste local, o carro estava a 217 km/h com 41 segundos restantes ao salvar. Após frear, a primeira carga voltou à curva salva. Depois de fechar e reabrir pelo menu, o novo processo leu 3.321.310 bytes do disco. Nas duas cargas, `Data/Daytona/session.log` registrou `restore 4922 ack 1 result 1 video 4923`. A corrida prosseguiu até a tela de resultados.
+Ao pausar no Chimera o jogo aguarda o próximo avanço. Para voltar também o cursor do filme, use um branch do TAStudio dentro da mesma sessão de corrida. F5 e F8 controlam um ponto de corrida independente do cursor. O arquivo da primeira versão permanece separado e não é carregado pela v2.
+
+**Limite observado no TAStudio.** Ao voltar do segundo giro ao branch no quadro 3746, o cursor, o painel e o carro voltaram juntos. Os comandos de direção e freio seguintes chegaram nos mesmos quadros ao jogo. Na repetição o carro parou antes da faixa que havia cruzado na primeira execução. O teste de entrada não garante a reprodução da física. Evite depender desta versão para sincronizar um TAS.
+
+## Repetir o teste de entradas
+
+Com o Chimera fechado, gere um projeto novo a partir de uma cópia local do projeto Daytona USA. O script recusa sobrescrever o destino.
+
+```powershell
+python RaceMovie.py "Daytona USA.chimeraProject" DaytonaTest.chimeraProject
+```
+
+Abra DaytonaTest pelo menu e localize o pacote LIVE se solicitado. Deixe o TAStudio em reprodução até o quadro 5612. Confira a pista e a frenagem na tela. Use `python CheckMovie.py CAMINHO_DO_SESSION.LOG PID` com o identificador da linha `embedded` dessa execução. O script compara Start, A, RT, esquerda, direita, LT e RB com os valores registrados pelo ReXGlue. Ele não verifica a imagem nem o controle físico.
 
 ## Montar outra cópia isolada
 
