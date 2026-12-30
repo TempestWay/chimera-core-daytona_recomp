@@ -1,0 +1,6 @@
+/kit/
+/upstream/
+/build/
+*.chimeraCore
+*.xex
+*.xbla
