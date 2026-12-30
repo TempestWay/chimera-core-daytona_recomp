@@ -1,0 +1,33 @@
+name: Daytona host 414da0c9
+on:
+  push:
+    paths: ['host12.py', 'host12.hpp', '.github/workflows/host12.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: ToolAssisted-run/chimera
+          ref: 414da0c9bec8a994f3ed41e0c2044f04c3d8afdb
+          path: host
+          persist-credentials: false
+      - run: |
+          cd host
+          git submodule update --init --recursive --depth 1 extern/chimera-common-minibox extern/lua extern/sqlite3
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends meson ninja-build cmake pkg-config g++-mingw-w64-x86-64-posix
+          python3 ../host12.py
+          meson setup build/win --cross-file extern/meson/mingw-w64-qt.ini -Dqt_ui=disabled
+          ninja -C build/win libchimera.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: engine-414da0c9
+          path: host/build/win/libchimera.dll
+          if-no-files-found: error
