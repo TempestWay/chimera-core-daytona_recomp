@@ -214,8 +214,10 @@ ECL_EXPORT int GetVideoWidth(void){return W;}
 ECL_EXPORT int GetVideoHeight(void){return H;}
 ECL_EXPORT int16_t *GetAudio(void){return mix;}
 ECL_EXPORT int GetAudioSampleCount(void){return 800;}
-ECL_EXPORT int GetMemoryDomainCount(void){return 3;}
-ECL_EXPORT const char *GetMemoryDomainName(int i){return i==0?"XEX":i==1?"AV":i==2?"Pad":NULL;}
-ECL_EXPORT uint8_t *GetMemoryDomainPtr(int i){return i==0?xex:i==1?(uint8_t*)&av:i==2?(uint8_t*)&control:NULL;}
-ECL_EXPORT int64_t GetMemoryDomainSize(int i){return i==0?xex_size:i==1?sizeof av:i==2?sizeof control:0;}
-ECL_EXPORT int GetMemoryDomainWritable(int i){return i==1;}
+// Stored inside miniBox so a normal Chimera state retains the actual race data.
+static uint8_t race[1024*1024];
+ECL_EXPORT int GetMemoryDomainCount(void){return 4;}
+ECL_EXPORT const char *GetMemoryDomainName(int i){return i==0?"XEX":i==1?"AV":i==2?"Pad":i==3?"Race":NULL;}
+ECL_EXPORT uint8_t *GetMemoryDomainPtr(int i){return i==0?xex:i==1?(uint8_t*)&av:i==2?(uint8_t*)&control:i==3?race:NULL;}
+ECL_EXPORT int64_t GetMemoryDomainSize(int i){return i==0?xex_size:i==1?sizeof av:i==2?sizeof control:i==3?sizeof race:0;}
+ECL_EXPORT int GetMemoryDomainWritable(int i){return i==1 || i==3;}

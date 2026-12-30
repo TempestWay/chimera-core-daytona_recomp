@@ -6,7 +6,7 @@ def rev(folder):
     return subprocess.check_output(['git','-C',folder,'rev-parse','HEAD'],text=True).strip()
 
 url='https://github.com/TempestWay/chimera-core-daytona_recomp'
-version='0.2.0-dev-'+rev('.')[:8]
+version='0.3.0-dev-'+rev('.')[:8]
 buttons='Up Down Left Right A B X Y LB RB Start Back LT RT'.split()
 config=dict(coreName='daytona_recomp',kind='game',systemId='DAYTONA',
     systemNames={'DAYTONA':'Daytona USA XBLA (ReXGlue bridge)'},
