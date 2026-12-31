@@ -117,7 +117,71 @@ static int lookup(unsigned attrs){
 }
 static int file_call(uint32_t pc){
     uint64_t *r=cpu.r;
-    if(pc==0x824fedac){
+    if(pc==0x824fecac || pc==0x824fec4c){ // NtCreateFile / NtOpenFile
+        uint8_t *out=map(r[3],4),*io=map(r[6],8);
+        if(!out || !io)return 1;
+        int f=lookup(r[5]);if(cpu.fault)return 1;
+        unsigned id=1;
+        while(id<512 && cpu.handles[id].kind)id++;
+        uint32_t status=f<0?0xc0000034:id==512?0xc000009a:
+            (r[4]&0x40000006u)?0xc0000022:0;
+        if(!status){
+            cpu.handles[id].kind=6;cpu.handles[id].limit=f;
+            cpu.handles[id].count=1;cpu.handles[id].owner=0;
+            media.opens++;
+        }
+        store_be(out,status?0:id*4);store_be(io,status);store_be(io+4,status?0:1);
+        r[3]=status;
+    }else if(pc==0x824fedfc || pc==0x824fedbc || pc==0x824fec3c){
+        unsigned id=(uint32_t)r[3]/4;
+        if(id>=512 || (r[3]&3) || cpu.handles[id].kind!=6)return 0;
+        unsigned f=cpu.handles[id].limit,len=entries[f].size;
+        uint32_t *pos=&cpu.handles[id].owner;
+        unsigned reading=pc==0x824fedfc;
+        uint8_t *io=map(reading?r[7]:r[4],8);if(!io)return 1;
+        unsigned done=0,status=0;
+        if(reading){ // NtReadFile, synchronous completion
+            unsigned ev=(uint32_t)r[4]/4;
+            if(r[5] || (r[4] && ((r[4]&3) || ev>=512 ||
+                (cpu.handles[ev].kind!=3 && cpu.handles[ev].kind!=4))))return 0;
+            uint64_t offset=*pos;
+            if(r[10]){
+                uint8_t *p=map(r[10],8);if(!p)return 1;
+                offset=read_be(p,8);if(offset==UINT64_MAX-1)offset=*pos;
+            }
+            unsigned n=r[9];
+            if(offset>=len && n)status=0xc0000011;
+            else if(n){
+                if(n>len-offset)n=len-offset;
+                uint8_t *buf=map(r[8],n);if(!buf)return 1;
+                if(!live_read(f,offset,buf,n))status=0xc0000185;
+                else{done=n;*pos=offset+n;media.reads++;media.bytes+=n;}
+            }
+            if(ev)cpu.handles[ev].count=1;
+        }else{
+            unsigned cls=r[7],set=pc==0x824fec3c;
+            if(cls!=14 && ((cls!=5 && cls!=27) || set))return 0;
+            // Files in this package use regular STFS blocks, without XCTD compression.
+            unsigned n=cls==14?8:cls==27?4:24;
+            if((uint32_t)r[6]<n)status=0xc0000004;
+            else{
+                uint8_t *buf=map(r[5],n);if(!buf)return 1;
+                if(set){
+                    if(read_be(buf,4))status=0xc000000d;
+                    else *pos=read_be(buf+4,4);
+                }else{
+                    for(unsigned i=0;i<n;i++)buf[i]=0;
+                    if(cls==14)store_be(buf+4,*pos);
+                    else if(cls==5){
+                        store_be(buf+4,(len+4095)&~4095u);
+                        store_be(buf+12,len);store_be(buf+16,1);buf[21]=!!entries[f].dir;
+                    }
+                    done=n;
+                }
+            }
+        }
+        store_be(io,status);store_be(io+4,done);r[3]=status;
+    }else if(pc==0x824fedac){
         int f=lookup(r[3]);if(cpu.fault)return 1;
         if(f<0)r[3]=0xc0000034;
         else{
