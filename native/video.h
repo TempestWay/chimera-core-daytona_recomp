@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Xenos startup commands. A submission stops on an unimplemented operation.
+enum { WIDTH=960, HEIGHT=540 };
+static uint32_t pixels[WIDTH*HEIGHT];
+static struct {
+    uint32_t pfp,me,shutdown,arg,mode,callback,context;
+    uint32_t ring,ring_log2,writeback,block_log2,identifier,gating;
+    uint32_t read,write,packets,ip,header,args[5],me_config[18],reg[0x5003];
+    uint32_t shader[2][16384],length[2];
+    uint32_t bins[4];
+    unsigned rectangles;
+    uint8_t vertices[84];
+    uint32_t pending,interrupts,vblank,irq_active,irq_data,skip,processed;
+    uint64_t next_vblank;
+    Thread interrupted;
+    uint8_t irq_mask,saved_cpu,padding[2];
+    uint32_t swaps,front,colors;
+} video;
+static int video_call(uint32_t pc){
+    uint64_t *r=cpu.r;
+    switch(pc){
+    case 0x824ff14c:{
+        // Scaling is done by present(), so no Xenos scaler microcode is needed.
+        uint8_t *args=map(r[1]+100,12);if(!args)return 1;
+        unsigned words=read_be(args+8,4);
+        if(!words || words>4096 || r[3] || r[5] || r[4]!=r[7])return 0;
+        uint8_t *cmd=map(read_be(args,4),words*4);if(!cmd)return 1;
+        for(unsigned i=0;i<words;i++)store_be(cmd+i*4,0x80000000u);
+        r[3]=words;break;
+    }
+    case 0x824fef7c:{
+        uint8_t *out=map(r[3],256),*fetch=map(r[4],24),*base=map(r[8],4);
+        if(!out || !fetch || !base)return 1;
+        uint32_t addr=read_be(base,4),dims=read_be(fetch+8,4);
+        if(addr<0xa0000000 || addr!=(read_be(fetch+4,4)&~4095u))return 0;
+        unsigned phys=(addr&0x1fffffff)+(addr>=0xe0000000?4096:0);
+        store_be(out,0x54800);
+        for(unsigned i=0;i<6;i++)store_be(out+4+i*4,read_be(fetch+i*4,4));
+        store_be(out+8,phys|(read_be(fetch+4,4)&4095));
+        store_be(out+28,0xc0036400);store_be(out+32,0x53574150);
+        store_be(out+36,phys);store_be(out+40,1+(dims&8191));store_be(out+44,1+((dims>>13)&8191));
+        for(unsigned i=48;i<256;i+=4)store_be(out+i,0x80000000);
+        break;
+    }
+    case 0x824ff09c:
+        video.shutdown=r[4];video.arg=r[5];video.pfp=r[6];video.me=r[7];r[3]=1;break;
+    case 0x824ff0ac:r[3]=1;break;
+    case 0x824ff08c:
+        video.callback=r[3];video.context=r[4];
+        video.next_vblank=cpu.ticks+53333333;break;
+    case 0x824fefdc:video.ring=r[3];video.ring_log2=r[4];break;
+    case 0x824fefcc:video.writeback=r[3];video.block_log2=r[4];break;
+    case 0x824feffc:video.identifier=r[3];break;
+    case 0x824ff06c:video.mode=r[3];r[3]=0;break;
+    case 0x824fef2c:video.gating=r[3];r[3]=0;break;
+    case 0x824ff07c:case 0x824ff13c:case 0x824ff16c:case 0x824ff17c:r[3]=0;break;
+    case 0x824ff05c:{
+        uint8_t *p=map(r[3],88);if(!p)return 1;
+        for(unsigned i=0;i<88;i++)p[i]=0;
+        store_be(p,1280u<<16|720);store_be(p+16,1280);store_be(p+20,720);
+        store_be(p+24,1280);store_be(p+28,720);
+        store_be(p+32,1);store_be(p+48,1);
+        store_be(p+64,320u<<16|180);store_be(p+68,320u<<16|180);
+        store_be(p+72,1280u<<16|720);store_be(p+76,0x42700000);
+        store_be(p+84,1280);break;
+    }
+    case 0x824ff00c:{
+        uint8_t *p=map(r[3],4),*q=map(r[4],4);if(!p||!q)return 1;
+        store_be(p,2);store_be(q,0x400e38e4);break;
+    }
+    case 0x824fef8c:{
+        uint8_t *p=map(r[3],148),*q=map(r[4],4);if(!p||!q)return 1;
+        for(unsigned i=0;i<148;i++)p[i]=0;
+        store_be(p,0xbeef0000);store_be(q,0xbeef0001);break;
+    }
+    default:return 0;
+    }
+    cpu.pc=cpu.lr&~3u;cpu.retired++;return 1;
+}
+static uint8_t *gpu_ptr(unsigned addr,unsigned bytes){
+    unsigned off=addr-PHYS;
+    if(bytes>cpu.physical_used || off>cpu.physical_used-bytes)return 0;
+    return physical+off;
+}
+static unsigned tiled32(unsigned x,unsigned y,unsigned pitch){
+    unsigned tile=(y/32)*(pitch/32)+x/32;
+    unsigned lane=(x&7)*4+(y&14)*16;
+    unsigned sub=(lane&15)+((lane&~15u)*2)+(y%2)*16;
+    return tile*4096+(y&16)*128+(sub&448)*4+(((x/8)+(y&8)/4)&3)*64+(sub&63);
+}
+static int present(unsigned address,unsigned w,unsigned h){
+    uint32_t *fetch=video.reg+0x4800;
+    unsigned pitch=((fetch[0]>>22)&511)*32;
+    if(!w || !h || w>pitch || w>1920 || h>1080 || (fetch[1]&255)!=6)return 0;
+    uint8_t *src=gpu_ptr(address,pitch*((h+31)&~31u)*4);
+    if(!src)return 0;
+    unsigned colors=0;
+    for(unsigned y=0;y<HEIGHT;y++)for(unsigned x=0;x<WIDTH;x++){
+        unsigned u=x*w/WIDTH,v=y*h/HEIGHT;
+        unsigned off=(fetch[0]>>31)?tiled32(u,v,pitch):4*(v*pitch+u);
+        uint8_t *p=src+off;
+        uint32_t rgb=(p[0]<<16)|(p[1]<<8)|p[2];
+        pixels[y*WIDTH+x]=0xff000000|rgb;
+        colors|=rgb;
+    }
+    video.front=address;video.colors=colors;video.swaps++;
+    return 1;
+}
+// 2048 tiles of 80 x 16 samples at 32 bits per sample.
+static uint32_t edram[2048*1280];
+static unsigned sample_index(unsigned base,unsigned pitch,unsigned x,unsigned y){
+    unsigned tile=base+(y/16)*((pitch+79)/80)+x/80;
+    return (tile&2047)*1280+(y%16)*80+x%80;
+}
+static int rectangle(void){
+    const uint32_t *regs=video.reg;
+    unsigned pitch=regs[0x2000]&16383,base=regs[0x2001]&2047;
+    unsigned depth=(regs[0x2208]&7)==5,msaa=(regs[0x2000]>>16)&3;
+    if(!pitch || msaa>2)return 0;
+    if(depth){
+        if(regs[0x2200]!=0x8777 || (regs[0x2002]&65536))return 0;
+        base=regs[0x2002]&2047;
+    }else if((regs[0x2001]&0xf0000) || (regs[0x2200]&7) || (regs[0x2104]&15)!=15)return 0;
+    // Pass-through position (float3) and constant vertex color (float4).
+    if(video.length[0]!=27 || video.length[1]!=9 ||
+       ((video.shader[0][10]>>16)&63)!=57 || ((video.shader[0][13]>>16)&63)!=38 ||
+       (video.shader[0][11]&255)!=7)return 0;
+    uint8_t *p=gpu_ptr(regs[0x4800]&~3u,84);
+    if(!p)return 0;
+    unsigned lo[2]={pitch,8192},hi[2]={0,0},color=0;
+    for(unsigned j=0;j<3;j++){
+        unsigned rgba=0;
+        for(unsigned i=0;i<7;i++){
+            union {float f;uint32_t u;} v;
+            v.u=read_be(p+28*j+i*4,4);
+            if(i<2){
+                if(!(v.f>=0 && v.f<=8192))return 0;
+                unsigned coord=v.f;
+                if(coord<lo[i])lo[i]=coord;
+                if(coord>hi[i])hi[i]=coord;
+            }else if(i==2 && depth){
+                unsigned z=!(v.f>0)?0:v.f>=1?0xffffff:(unsigned)(16777215*v.f+0.5f);
+                rgba=(z<<8)|(regs[0x210d]&255);
+            }else if(i>=3 && !depth){
+                unsigned c=!(v.f>0)?0:v.f>=1?255:(unsigned)(255*v.f+0.5f);
+                rgba|=c<<((i-3)*8);
+            }
+        }
+        if(j && rgba!=color)return 0;
+        color=rgba;
+    }
+    if(hi[0]>pitch)return 0;
+    unsigned sx=msaa==2?2:1,sy=msaa?2:1;
+    pitch*=sx;lo[0]*=sx;hi[0]*=sx;lo[1]*=sy;hi[1]*=sy;
+    for(unsigned y=lo[1];y<hi[1];y++)for(unsigned x=lo[0];x<hi[0];x++)
+        edram[sample_index(base,pitch,x,y)]=color;
+    video.rectangles++;return 1;
+}
+static int resolve_color(void){
+    const uint32_t *r=video.reg;
+    unsigned control=r[0x2318],info=r[0x231b],pitch=r[0x231a]&16383;
+    unsigned height=(r[0x231a]>>16)&16383,width=r[0x2000]&16383;
+    unsigned base=r[0x2001]&2047;
+    if(control!=0x100000 || (info&~0x1000000u)!=0x300 || !pitch ||
+       (pitch&31) || !height || height>1080 || width!=pitch || width>1920 ||
+       (r[0x2000]&0x30000))return 0;
+    uint8_t *dst=gpu_ptr(r[0x2319],pitch*((height+31)&~31u)*4);
+    if(!dst)return 0;
+    uint8_t *v=gpu_ptr(r[0x4800]&~3u,24);
+    if(!v)return 0;
+    unsigned x0=width,y0=height,x1=0,y1=0;
+    for(unsigned i=0;i<3;i++){
+        union {uint32_t u;float f;} x,y;
+        x.u=read_be(v+i*8,4);y.u=read_be(v+i*8+4,4);
+        if(!(x.f>=0 && y.f>=0 && x.f<=width && y.f<=height))return 0;
+        if(x.f<x0)x0=x.f;
+        if(x.f>x1)x1=x.f;
+        if(y.f<y0)y0=y.f;
+        if(y.f>y1)y1=y.f;
+    }
+    for(unsigned y=y0;y<y1;y++)for(unsigned x=x0;x<x1;x++){
+        uint32_t c=edram[sample_index(base,width,x,y)];
+        uint8_t *p=dst+tiled32(x,y,pitch);
+        p[0]=(info>>24)?c>>16:c;p[1]=c>>8;p[2]=(info>>24)?c:c>>16;p[3]=c>>24;
+    }
+    return 1;
+}
+static int gpu_store(uint32_t addr,uint32_t v){
+    uint8_t *p=gpu_ptr(addr&~3u,4);if(!p)return 0;
+    switch(addr&3){
+    case 0:v=__builtin_bswap32(v);break;
+    case 1:v=(v>>16)|(v<<16);break;
+    case 3:v=((v&0xff00ff00)>>8)|((v&0xff00ff)<<8);break;
+    }
+    store_be(p,v);return 1;
+}
+static int gpu_reg(unsigned idx,uint32_t value){
+    video.reg[idx]=value;
+    unsigned slot=idx-0x578;
+    if(slot<8 && (video.reg[0x1dc]&(1u<<slot)))
+        return gpu_store((video.reg[0x1dd]+4*slot)|2,value);
+    return 1;
+}
+static uint32_t commands[16384];
+static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budget){
+    if(depth>4 || words>*budget || (base&3))return 0;
+    *budget-=words;
+    uint8_t *src=depth?gpu_ptr(base,words*4):0;
+    if(depth && !src)return 0;
+#define WORD(i) (depth?(uint32_t)read_be(src+(i)*4,4):commands[(i)])
+    unsigned cursor=0;
+    while(cursor<words){
+        video.ip=base+cursor*4;
+        unsigned h=video.header=WORD(cursor++),type=h>>30,n=1+((h>>16)&16383);
+        if(type==2 || !h)continue;
+        if(type==1)n=2;
+        if(n>words-cursor)return 0;
+        for(unsigned i=0;i<5;i++)video.args[i]=i<n?WORD(cursor+i):0;
+        uint32_t *a=video.args;
+        int indirect=type==3 && (((h>>8)&127)==0x37 || ((h>>8)&127)==0x3f);
+        if(!indirect && video.processed<video.skip){video.processed++;cursor+=n;continue;}
+        if(type==0){
+            unsigned idx=h&32767;
+            for(unsigned i=0;i<n;i++){
+                if(idx>=0x5003)return 0;
+                if(!gpu_reg(idx,WORD(cursor+i)))return 0;
+                if(!(h&32768))idx++;
+            }
+        }else if(type==1){
+            if(!gpu_reg(h&2047,a[0]) || !gpu_reg((h>>11)&2047,a[1]))return 0;
+        }else{
+            if((h&1) && !(video.bins[0]&video.bins[2]) && !(video.bins[1]&video.bins[3])){
+                cursor+=n;continue;
+            }
+            if(((h>>8)&127)==0x36){
+                uint8_t *v=gpu_ptr(video.reg[0x4800]&~3u,84);
+                if(v)for(unsigned i=0;i<84;i++)video.vertices[i]=v[i];
+            }
+            switch((h>>8)&127){
+            case 0x54:video.irq_mask|=a[0]&63;break;
+            case 0x60:case 0x61:case 0x62:case 0x63:
+                if(n!=1)return 0;
+                video.bins[(h>>8)&3]=a[0];break;
+            case 0x64:
+                if(n!=4 || a[0]!=0x53574150 || !present(a[1],a[2],a[3]))return 0;
+                break;
+            case 0x48:
+                if(n!=18)return 0;
+                for(unsigned i=0;i<18;i++)video.me_config[i]=WORD(cursor+i);
+                break;
+            case 0x10:case 0x26:case 0x3b:case 0x5d:break;
+            case 0x37:case 0x3f:{
+                unsigned addr=a[0],len=a[1]&0xfffff;
+                if(n!=2 || !gpu_stream(addr,len,depth+1,budget))return 0;
+                break;
+            }
+            case 0x2d:case 0x55:case 0x56:{
+                unsigned start=a[0]&0xffff;
+                if(((h>>8)&127)==0x2d){
+                    static const unsigned offsets[]={0x4000,0x4800,0x4900,0x4908,0x2000};
+                    unsigned kind=(a[0]>>16)&255;if(kind>=5)return 0;
+                    start=offsets[kind]+(a[0]&2047);
+                }
+                if(start+n-1>0x5003)return 0;
+                for(unsigned i=1;i<n;i++)if(!gpu_reg(start+i-1,WORD(cursor+i)))return 0;
+                break;
+            }
+            case 0x36:case 0x22:{
+                unsigned pos=((h>>8)&127)==0x22;
+                if(n<=pos)return 0;
+                unsigned draw=a[pos],mode=video.reg[0x2208]&7;
+                // No surface, zero color write masks, depth and stencil disabled.
+                // Restrict this to the single-point startup draw without memory exports.
+                if(mode==6 && draw==0x30088 && resolve_color())break;
+                if((mode==4 || mode==5) && draw==0x30088 && rectangle())break;
+                if(mode && (mode!=4 || draw!=0x10081 ||
+                   video.reg[0x2104] || video.reg[0x2200]))return 0;
+                break;
+            }
+            case 0x21:{
+                if(n!=3)return 0;
+                unsigned idx=a[0]&8191;
+                uint32_t mask=a[0]>>31?video.reg[a[1]&8191]:a[1];
+                uint32_t bits=a[0]&0x40000000?video.reg[a[2]&8191]:a[2];
+                if(!gpu_reg(idx,(video.reg[idx]&mask)|bits))return 0;
+                break;
+            }
+            case 0x3e:
+                if(n!=2 || a[0]>=0x5003 || !gpu_store(a[1],video.reg[a[0]]))return 0;
+                break;
+            case 0x46:
+                if(n!=1)return 0;
+                video.reg[0x21f9]=a[0]&63;break;
+            case 0x27:case 0x2b:{
+                unsigned stage=a[0]&3,len=a[1],immediate=((h>>8)&127)==0x2b;
+                if(stage>1 || len>16384 || n!=(immediate?len+2:2))return 0;
+                uint8_t *p=immediate?0:gpu_ptr(a[0]&~3u,len*4);
+                if(!immediate && !p)return 0;
+                for(unsigned i=0;i<len;i++)video.shader[stage][i]=immediate?WORD(cursor+2+i):read_be(p+4*i,4);
+                video.length[stage]=len;break;
+            }
+            case 0x45:case 0x3c:{
+                int conditional=((h>>8)&127)==0x45;
+                if(n!=5+conditional)return 0;
+                uint32_t value;
+                if(a[0]&16){
+                    uint8_t *p=gpu_ptr(a[1]&~3u,4);
+                    if(!p || (a[1]&3)!=2)return 0;
+                    value=read_be(p,4);
+                }else{
+                    if(a[1]>=0x5003)return 0;
+                    value=video.reg[a[1]];
+                }
+                // The interpreter shares one backing store for GPU and CPU.
+                if(!(a[0]&16) && a[1]==0xa31)value=video.reg[0xa31]&=0x7fffffff;
+                unsigned val=value&a[3],ref=a[2];
+                int match[]={0,val<ref,val<=ref,val==ref,val!=ref,val>=ref,val>ref,1};
+                if(conditional){
+                    if(!match[a[0]&7])break;
+                    uint32_t data=WORD(cursor+5);
+                    if(a[0]&256){if(!gpu_store(a[4],data))return 0;}
+                    else if(a[4]>=0x5003 || !gpu_reg(a[4],data))return 0;
+                }else if(!match[a[0]&7]){video.pending=1;video.skip=video.processed;return 0;}
+                break;
+            }
+            case 0x3d:
+                for(unsigned i=1;i<n;i++)if(!gpu_store(a[0]+4*(i-1),WORD(cursor+i)))return 0;
+                break;
+            case 0x58:
+                if(n!=3 || !gpu_store(a[1],a[0]>>31?video.vblank:a[2]))return 0;
+                video.reg[0x21f9]=a[0]&63;
+                break;
+            default:return 0;
+            }
+        }
+        if(!indirect){video.packets++;video.processed++;}
+        cursor+=n;
+    }
+#undef WORD
+    return 1;
+}
+static int gpu_submit(unsigned index){
+    video.pending=video.processed=0;video.write=index;
+    if(video.ring_log2>13)return 0;
+    unsigned size=2u<<video.ring_log2;
+    uint8_t *p=gpu_ptr(video.ring,4*size);
+    if(!p || index>=size || video.read>=size)return 0;
+    unsigned n=(index-video.read)&(size-1),budget=1<<20;
+    for(unsigned i=0;i<n;i++)commands[i]=read_be(p+4*((video.read+i)&(size-1)),4);
+    if(!gpu_stream(video.ring+4*video.read,n,0,&budget))return video.pending;
+    if(video.writeback){
+        uint8_t *out=gpu_ptr(video.writeback,4);if(!out)return 0;
+        store_be(out,index);
+    }
+    video.skip=0;video.read=index;return 1;
+}
+static void gpu_interrupt(void){
+    if(!video.callback || video.irq_active || (!video.irq_mask && cpu.ticks<video.next_vblank) ||
+       !(cpu.msr&0x8000) || kernel[thread_base(cpu.active)+0x818])return;
+    unsigned source=!!video.irq_mask;
+    uint8_t *processor=kernel+thread_base(cpu.active)+0x90c;
+    video.saved_cpu=*processor;
+    if(source){
+        *processor=__builtin_ctz(video.irq_mask);
+        video.irq_mask&=video.irq_mask-1;
+    }else{
+        video.next_vblank+=53333333+(video.vblank%3==2);video.vblank++;
+    }
+    transfer(&video.interrupted,1);
+    for(unsigned i=0;i<128;i++)for(unsigned j=0;j<16;j++)
+        video.interrupted.vr[i][j]=cpu.threads[cpu.active].vr[i][j];
+    video.irq_active=cpu.active+1;
+    cpu.pc=video.callback;cpu.lr=0x7ffe0100;
+    cpu.r[3]=source;cpu.r[4]=video.context;cpu.has_reservation=0;
+}
+static void finish_irq(void){
+    kernel[thread_base(cpu.active)+0x90c]=video.saved_cpu;
+    transfer(&video.interrupted,0);
+    for(unsigned i=0;i<128;i++)for(unsigned j=0;j<16;j++)
+        cpu.threads[cpu.active].vr[i][j]=video.interrupted.vr[i][j];
+    video.irq_active=0;video.interrupts++;
+    if(video.pending && !gpu_submit(video.write)){cpu.address=video.ip;cpu.fault=8;}
+}
