@@ -21,3 +21,5 @@ O teste depende da árvore local de desenvolvimento em Windows x64 com PowerShel
 3. O teste salva após 998 lotes de 107 mil passos e recarrega em processos novos. Compara a CPU, a GPU, a imagem e o conteúdo comprimido do estado com execuções desde o início nos lotes 999 e 1000. Também compara a CPU ao voltar pelo histórico e confere os bytes de entrada de P1 em um filme curto.
 
 Ainda faltam serviços do Xbox 360, temporização por quadro, renderização 3D e áudio do jogo. Não há validação de teclado, controle físico ou determinismo no TAStudio em corrida. Mantenha imagens, estados, código gerado e arquivos do jogo fora do Git.
+
+No diagnóstico com 181 lotes de 1.048.576 passos e entradas neutras, o core chegou a 189.778.255 instruções sem falha da CPU. O domínio Media registrou duas aberturas e zero bytes lidos pelas chamadas de arquivo do jogo. A execução terminou pelo limite do teste, ainda sem menu ou corrida.

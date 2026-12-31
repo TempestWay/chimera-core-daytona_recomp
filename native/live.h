@@ -115,6 +115,12 @@ static int lookup(unsigned attrs){
     }
     return -1;
 }
+static void file_attributes(uint8_t *p,unsigned f){
+    for(unsigned i=0;i<56;i++)p[i]=0;
+    store_be(p+36,(entries[f].size+4095)&~4095u);
+    store_be(p+44,entries[f].size);
+    store_be(p+48,entries[f].dir?16:128);
+}
 static int file_call(uint32_t pc){
     uint64_t *r=cpu.r;
     if(pc==0x824fecac || pc==0x824fec4c){ // NtCreateFile / NtOpenFile
@@ -160,9 +166,9 @@ static int file_call(uint32_t pc){
             if(ev)cpu.handles[ev].count=1;
         }else{
             unsigned cls=r[7],set=pc==0x824fec3c;
-            if(cls!=14 && ((cls!=5 && cls!=27) || set))return 0;
+            if(cls!=14 && ((cls!=5 && cls!=27 && cls!=34) || set))return 0;
             // Files in this package use regular STFS blocks, without XCTD compression.
-            unsigned n=cls==14?8:cls==27?4:24;
+            unsigned n=cls==14?8:cls==27?4:cls==34?56:24;
             if((uint32_t)r[6]<n)status=0xc0000004;
             else{
                 uint8_t *buf=map(r[5],n);if(!buf)return 1;
@@ -172,6 +178,7 @@ static int file_call(uint32_t pc){
                 }else{
                     for(unsigned i=0;i<n;i++)buf[i]=0;
                     if(cls==14)store_be(buf+4,*pos);
+                    else if(cls==34)file_attributes(buf,f);
                     else if(cls==5){
                         store_be(buf+4,(len+4095)&~4095u);
                         store_be(buf+12,len);store_be(buf+16,1);buf[21]=!!entries[f].dir;
@@ -186,10 +193,7 @@ static int file_call(uint32_t pc){
         if(f<0)r[3]=0xc0000034;
         else{
             uint8_t *p=map(r[4],56);if(!p)return 1;
-            for(unsigned i=0;i<56;i++)p[i]=0;
-            store_be(p+36,(entries[f].size+4095)&~4095u);
-            store_be(p+44,entries[f].size);
-            store_be(p+48,entries[f].dir?16:128);
+            file_attributes(p,f);
             r[3]=0;
         }
     }else return 0;
