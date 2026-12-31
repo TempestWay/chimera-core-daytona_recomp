@@ -117,17 +117,18 @@ static int rectangle(void){
     unsigned pitch=regs[0x2000]&16383,base=regs[0x2001]&2047;
     unsigned depth=(regs[0x2208]&7)==5,msaa=(regs[0x2000]>>16)&3;
     if(!pitch || msaa>2)return 0;
+    int both=!depth && regs[0x2200]==0x76 && !(regs[0x2002]&65536);
     if(depth){
         if(regs[0x2200]!=0x8777 || (regs[0x2002]&65536))return 0;
         base=regs[0x2002]&2047;
-    }else if((regs[0x2001]&0xf0000) || (regs[0x2200]&7) || (regs[0x2104]&15)!=15)return 0;
+    }else if((regs[0x2001]&0xf0000) || (!both && (regs[0x2200]&7)) || (regs[0x2104]&15)!=15)return 0;
     // Pass-through position (float3) and constant vertex color (float4).
     if(video.length[0]!=27 || video.length[1]!=9 ||
        ((video.shader[0][10]>>16)&63)!=57 || ((video.shader[0][13]>>16)&63)!=38 ||
        (video.shader[0][11]&255)!=7)return 0;
     uint8_t *p=gpu_ptr(regs[0x4800]&~3u,84);
     if(!p)return 0;
-    unsigned lo[2]={pitch,8192},hi[2]={0,0},color=0;
+    unsigned lo[2]={pitch,8192},hi[2]={0,0},color=0,zvalue=0;
     for(unsigned j=0;j<3;j++){
         unsigned rgba=0;
         for(unsigned i=0;i<7;i++){
@@ -138,9 +139,11 @@ static int rectangle(void){
                 unsigned coord=v.f;
                 if(coord<lo[i])lo[i]=coord;
                 if(coord>hi[i])hi[i]=coord;
-            }else if(i==2 && depth){
+            }else if(i==2 && (depth || both)){
                 unsigned z=!(v.f>0)?0:v.f>=1?0xffffff:(unsigned)(16777215*v.f+0.5f);
-                rgba=(z<<8)|(regs[0x210d]&255);
+                if(j && zvalue!=z<<8)return 0;
+                zvalue=z<<8;
+                if(depth)rgba=zvalue|(regs[0x210d]&255);
             }else if(i>=3 && !depth){
                 unsigned c=!(v.f>0)?0:v.f>=1?255:(unsigned)(255*v.f+0.5f);
                 rgba|=c<<((i-3)*8);
@@ -152,8 +155,13 @@ static int rectangle(void){
     if(hi[0]>pitch)return 0;
     unsigned sx=msaa==2?2:1,sy=msaa?2:1;
     pitch*=sx;lo[0]*=sx;hi[0]*=sx;lo[1]*=sy;hi[1]*=sy;
-    for(unsigned y=lo[1];y<hi[1];y++)for(unsigned x=lo[0];x<hi[0];x++)
+    for(unsigned y=lo[1];y<hi[1];y++)for(unsigned x=lo[0];x<hi[0];x++){
         edram[sample_index(base,pitch,x,y)]=color;
+        if(both){
+            unsigned at=sample_index(regs[0x2002]&2047,pitch,x,y);
+            edram[at]=zvalue|(edram[at]&255);
+        }
+    }
     video.rectangles++;return 1;
 }
 static int resolve_color(void){
@@ -161,9 +169,11 @@ static int resolve_color(void){
     unsigned control=r[0x2318],info=r[0x231b],pitch=r[0x231a]&16383;
     unsigned height=(r[0x231a]>>16)&16383,width=r[0x2000]&16383;
     unsigned base=r[0x2001]&2047;
-    if(control!=0x100000 || (info&~0x1000000u)!=0x300 || !pitch ||
+    unsigned msaa=(r[0x2000]>>16)&3;
+    int tiled_pass=(control==0x100360 || control==0x100060) && msaa==2;
+    if((control!=0x100000 && !tiled_pass) || (info&~0x1000000u)!=0x300 || !pitch ||
        (pitch&31) || !height || height>1080 || width!=pitch || width>1920 ||
-       (r[0x2000]&0x30000))return 0;
+       (msaa && !tiled_pass))return 0;
     uint8_t *dst=gpu_ptr(r[0x2319],pitch*((height+31)&~31u)*4);
     if(!dst)return 0;
     uint8_t *v=gpu_ptr(r[0x4800]&~3u,24);
@@ -178,8 +188,24 @@ static int resolve_color(void){
         if(y.f<y0)y0=y.f;
         if(y.f>y1)y1=y.f;
     }
+    if(tiled_pass){
+        int offset=(int32_t)(r[0x2080]<<1)>>17;
+        if((r[0x2080]&0x7fff) || (int)y0+offset<0 || (int)y1+offset>(int)height)return 0;
+        y0+=offset;y1+=offset;
+    }
     for(unsigned y=y0;y<y1;y++)for(unsigned x=x0;x<x1;x++){
         uint32_t c=edram[sample_index(base,width,x,y)];
+        if(tiled_pass){
+            uint32_t sum[4]={0};
+            for(unsigned k=0;k<4;k++){
+                unsigned index=sample_index(base,width*2,2*x+(k&1),2*y+(k>>1));
+                for(unsigned j=0;j<4;j++)sum[j]+=(edram[index]>>(8*j))&255;
+                if(control&256)edram[index]=r[0x231e];
+                if(control&512)edram[sample_index(r[0x2002]&2047,width*2,2*x+(k&1),2*y+(k>>1))]=r[0x231d];
+            }
+            c=0;
+            for(unsigned j=0;j<4;j++)c|=((sum[j]+2)/4)<<(8*j);
+        }
         uint8_t *p=dst+tiled32(x,y,pitch);
         p[0]=(info>>24)?c>>16:c;p[1]=c>>8;p[2]=(info>>24)?c:c>>16;p[3]=c>>24;
     }

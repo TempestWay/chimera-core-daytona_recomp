@@ -370,11 +370,17 @@ __attribute__((target("sse4.1"))) static void step(void){
     if(pc==0x824fe8cc){ // No dashboard version advertised by this kernel.
         r[3]=0;cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
-    if(pc==0x824fe9ec){
+    if(pc==0x824fe9ec || pc==0x824fe9dc || pc==0x824fe9fc){
         unsigned user=r[3],flags=r[4];
         if(((flags&255) && !(flags&1)) || (user && (user&255)!=255 && !(flags&0x40000000)))r[3]=1167;
         else{
-            if(r[5]){
+            if(pc==0x824fe9dc){
+                uint8_t *p=map(r[5],20);if(!p)return;
+                store_be(p,0x01010000); // Standard gamepad, no vibration.
+                store_be(p+4,0xf33fffff); // Buttons and both triggers.
+                store_be(p+8,0xffc00000); // LX only.
+                store_be(p+12,0);store_be(p+16,0);
+            }else if(pc==0x824fe9ec && r[5]){
                 uint8_t *p=map(r[5],16);if(!p)return;
                 for(unsigned i=0;i<16;i++)p[i]=cpu.pad[i];
             }
