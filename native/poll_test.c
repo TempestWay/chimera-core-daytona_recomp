@@ -115,6 +115,25 @@ static int test_menu_tile(void){
     if(!sprite_strip(4))return 0;
     for(unsigned i=0;i<4;i++)
         if(edram[sample_index(0,160,i&1,i>>1)]!=0xff112233)return 0;
+    // A menu background has only position and color. Ignore stale texture
+    // descriptors and the previous UV stream even if unmapped.
+    video.length[0]=33;video.length[1]=9;
+    video.shader[0][9]=0x05f82000;video.shader[0][12]=0x05e80000;
+    r[0x4801]=r[0x48ae]=0;
+    for(unsigned i=0;i<4;i++)store_be(physical+64+4*i,0xffc08040);
+    if(!sprite_strip(4))return 0;
+    for(unsigned i=0;i<4;i++)
+        if(edram[sample_index(0,160,i&1,i>>1)]!=0xff4080c0)return 0;
+    // Destination alpha scales source RGB. The remaining background
+    // uses inverse source alpha, and the sum saturates per channel.
+    r[0x2201]=0x1000708;
+    for(unsigned i=0;i<4;i++){
+        store_be(physical+64+4*i,0x40ff0040);
+        edram[sample_index(0,160,i&1,i>>1)]=0x800040ff;
+    }
+    if(!sprite_strip(4))return 0;
+    for(unsigned i=0;i<4;i++)
+        if(edram[sample_index(0,160,i&1,i>>1)]!=0x402030ff)return 0;
     cpu.ticks=0;
     return 1;
 }

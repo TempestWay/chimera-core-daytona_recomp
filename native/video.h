@@ -240,22 +240,24 @@ static int sprite_strip(unsigned vertices){
     int oy=msaa?((int32_t)(r[0x2080]<<1)>>17):0;
     int bgra=(tex[1]&255)==6 && (tex[3]&4095)==0xc14;
     int compressed=(tex[1]&255)==20 && (tex[3]&4095)==0xd10;
-    if(video.length[0]!=39 || video.length[1]!=15 ||
-       (!bgra && !compressed) || !screen || w>pitch ||
-       msaa>2 || r[0x2201]!=0x1000706 || (r[0x2200]&3) ||
+    int solid=video.length[0]==33 && video.length[1]==9 &&
+              video.shader[0][9]==0x05f82000 && video.shader[0][12]==0x05e80000;
+    if((!solid && (video.length[0]!=39 || video.length[1]!=15 ||
+       (!bgra && !compressed) || w>pitch)) || !screen ||
+       msaa>2 || (r[0x2201]!=0x1000706 && r[0x2201]!=0x1000708) || (r[0x2200]&3) ||
        (r[0x2104]&15)!=15 || screen>1920)return 0;
     unsigned blocks=tiled?((pitch+127)/128)*32:pitch/4;
     unsigned rows=tiled?((h+127)/128)*32:(h+3)/4;
     unsigned bytes=bgra?pitch*(tiled?((h+31)&~31u):h)*4:blocks*rows*16;
-    uint8_t *src=gpu_ptr(tex[1]&~4095u,bytes);
+    uint8_t *src=solid?0:gpu_ptr(tex[1]&~4095u,bytes);
     unsigned ps=(video.shader[0][11]&255)*4,cs=(video.shader[0][14]&255)*4;
-    unsigned ts=(video.shader[0][17]&255)*4;
+    unsigned ts=solid?0:(video.shader[0][17]&255)*4;
     uint8_t *pos=gpu_ptr(r[0x48be]&~3u,(vertices-1)*ps+12),*color=gpu_ptr(r[0x48b8]&~3u,(vertices-1)*cs+4);
-    uint8_t *uv=gpu_ptr(r[0x48ae]&~3u,(vertices-1)*ts+8);
-    if(!src || !pos || !color || !uv)return 0;
+    uint8_t *uv=solid?0:gpu_ptr(r[0x48ae]&~3u,(vertices-1)*ts+8);
+    if(!pos || !color || (!solid && (!src || !uv)))return 0;
     // Adjacent quads are linked by two repeated vertices.
     for(unsigned first=0;first<vertices;first+=6){
-        if(first){pos+=6*ps;color+=6*cs;uv+=6*ts;}
+        if(first){pos+=6*ps;color+=6*cs;if(!solid)uv+=6*ts;}
         float x[4],y[4],u[4],v[4];
         uint32_t tint=read_be(color,4);
         for(unsigned i=0;i<4;i++){
@@ -266,7 +268,7 @@ static int sprite_strip(unsigned vertices){
             x[i]=(a*component(r[0x4120])+component(r[0x412c]))/d*component(r[0x210f])+component(r[0x2110]);
             y[i]=(b*component(r[0x4125])+component(r[0x412d]))/d*component(r[0x2111])+component(r[0x2112]);
             x[i]+=ox;y[i]+=oy;
-            u[i]=component(read_be(uv+i*ts,4));v[i]=component(read_be(uv+i*ts+4,4));
+            u[i]=solid?0:component(read_be(uv+i*ts,4));v[i]=solid?0:component(read_be(uv+i*ts+4,4));
             if(!(u[i]>=-1 && u[i]<=2 && v[i]>=-1 && v[i]<=2) || read_be(color+i*cs,4)!=tint)return 0;
         }
         // Invert the screen-space basis of an affine quad. The two
@@ -320,21 +322,25 @@ static int sprite_strip(unsigned vertices){
                         +bank*64+(lane&1)*32+(by&1)*16;
                 }
                 uint32_t c;
-                if(bgra){
+                if(solid)c=0xffffffffu;
+                else if(bgra){
                     uint8_t *p=src+(tiled?tiled32(tx,ty,pitch):4*(ty*pitch+tx));
                     c=p[2]|(p[1]<<8)|(p[0]<<16)|((uint32_t)p[3]<<24);
                 }else c=bc3(src+off,4*(ty&3)+(tx&3));
                 unsigned alpha=((c>>24)*(tint>>24)+127)/255;
-                if(!alpha)continue;
+                int dst_alpha=r[0x2201]==0x1000708;
+                if(!alpha && !dst_alpha)continue;
                 // Shade once per pixel and blend against each covered sample.
                 for(unsigned dy=0;dy<sy;dy++)for(unsigned dx=0;dx<sx;dx++){
                     unsigned at=sample_index(r[0x2001]&2047,screen*sx,i*sx+dx,j*sy+dy);
-                    if(alpha==255 && tint==0xffffffffu){edram[at]=c;continue;}
+                    if(!dst_alpha && alpha==255 && tint==0xffffffffu){edram[at]=c;continue;}
+                    unsigned factor=dst_alpha?edram[at]>>24:alpha;
                     uint32_t out=alpha<<24;
                     for(unsigned k=0;k<3;k++){
                         unsigned f=(((c>>(k*8))&255)*((tint>>(16-k*8))&255)+127)/255;
                         unsigned bg=(edram[at]>>(k*8))&255;
-                        out|=((alpha*f+(255-alpha)*bg+127)/255)<<(k*8);
+                        unsigned c8=(factor*f+(255-alpha)*bg+127)/255;
+                        out|=(c8>255?255:c8)<<(k*8);
                     }
                     edram[at]=out;
                 }
