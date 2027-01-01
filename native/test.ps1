@@ -1,9 +1,21 @@
-param([Parameter(Mandatory)][string]$Package)
+param([Parameter(Mandatory)][string]$Package,[switch]$InstructionBatches)
 $files=Split-Path -LiteralPath $Package
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $run='H:\EMULADORES\chimera Nightly 2026-12-12 (414da0c9)\bin\chimera-run.exe'
-$batch=107000
+if($InstructionBatches){
+    $batch=1048576
+    $point=139
+    $seek=142
+    $last=143
+    $period=100
+}else{
+    $batch=0
+    $point=14
+    $seek=23
+    $last=66
+    $period=7
+}
 & "$PSScriptRoot/build.ps1" -Steps $batch
 $dir=(Resolve-Path "$PSScriptRoot/../build/native").Path
 $core="$dir/daytona_cpu_test.chimeraCore"
@@ -12,16 +24,18 @@ Push-Location $work
 try {
     if((Get-FileHash "$dir/boot.img").Hash -ne 'BE2948416C6B68680C545229F53ED69DA85875456EF8BE579F8D2CE9AC4C646A'){throw 'Unexpected local CPU fixture'}
     $neutral='||    0,..............|'
-    @($neutral)*1000|Set-Content -Encoding ascii neutral.txt
+    @($neutral)*$last|Set-Content -Encoding ascii neutral.txt
     & $run --new-project boot.chimeraProject $core --file "xbla=$Package" --file "boot=$dir/boot.img" --movie neutral.txt
     $results=@{}
-    $domains='CPU','State','GPU','Video'
+    $domains='CPU','State','GPU','Video','Audio','Media'
     function Invoke-Boot([string]$name,[int]$steps,[string[]]$extra=@()){
-        & $run --project boot.chimeraProject $core --files $dir --files $files --frames $steps --dump CPU=$name.cpu --dump GPU=$name.gpu --screenshot "$($steps-1)=$name.tga" --save-state-file "$($steps-1)=$name.state" @extra | Out-Host
+        & $run --project boot.chimeraProject $core --files $dir --files $files --frames $steps --dump CPU=$name.cpu --dump GPU=$name.gpu --dump Audio=$name.audio --dump Media=$name.media --screenshot "$($steps-1)=$name.tga" --save-state-file "$($steps-1)=$name.state" @extra | Out-Host
         $data=[IO.File]::ReadAllBytes("$work/$name.cpu")
         $results["$name.CPU"]=(Get-FileHash "$work/$name.cpu").Hash
         $results["$name.Video"]=(Get-FileHash "$work/$name.tga").Hash
         $results["$name.GPU"]=(Get-FileHash "$work/$name.gpu").Hash
+        $results["$name.Audio"]=(Get-FileHash "$work/$name.audio").Hash
+        $results["$name.Media"]=(Get-FileHash "$work/$name.media").Hash
         $state=[IO.File]::ReadAllBytes("$work/$name.state")
         if([Text.Encoding]::ASCII.GetString($state,0,8) -ne 'CESTATE2'){throw 'Unknown state format'}
         $tag=21+[BitConverter]::ToUInt32($state,12)
@@ -42,16 +56,16 @@ try {
             }
         }
     }
-    $saved=Invoke-Boot save 998
-    if($saved -lt 106750000 -or $saved -gt 106800000){throw 'save position'}
-    foreach($end in 999,1000){
+    $saved=Invoke-Boot save $point
+    if($InstructionBatches -and ($saved -lt 145700000 -or $saved -gt 145760000)){throw 'save position'}
+    foreach($end in $seek,$last){
         $cold=Invoke-Boot "cold$end" $end
         if($cold -le $saved){throw 'power-on'}
-        if((Invoke-Boot "resume$end" ($end-998) @('--state-file','save.state')) -ne $cold){throw 'resume'}
+        if((Invoke-Boot "resume$end" ($end-$point) @('--state-file','save.state')) -ne $cold){throw 'resume'}
         Compare-Domains "cold$end" "resume$end"
     }
-    & $run --project boot.chimeraProject $core --files $dir --files $files --frames 1000 --greenzone-period 100 --seek 999 --stop-at-seek --dump CPU=seek.cpu |Out-Host
-    if((Get-FileHash seek.cpu).Hash -ne $results['cold999.CPU']){throw 'seek'}
+    & $run --project boot.chimeraProject $core --files $dir --files $files --frames $last --greenzone-period $period --seek $seek --stop-at-seek --dump CPU=seek.cpu |Out-Host
+    if((Get-FileHash seek.cpu).Hash -ne $results["cold$seek.CPU"]){throw 'seek'}
     @('||16384,....A........R|','||    0,..............|')|Set-Content -Encoding ascii pad.txt
     & $run --new-project pad.chimeraProject $core --file "xbla=$Package" --file "boot=$dir/boot.img" --movie pad.txt
     & $run --project pad.chimeraProject $core --files $dir --files $files --frames 1 --dump Pad=press.bin --dump Scheduler=sched.bin --state-file save.state
@@ -60,8 +74,25 @@ try {
     if([BitConverter]::ToUInt32($sched,4) -lt 4 -or ![BitConverter]::ToUInt32($sched,12)){throw 'Scheduler'}
     if([Convert]::ToHexString([IO.File]::ReadAllBytes("$work/press.bin")) -ne '00000001100000FF4000000000000000'){throw 'A/RT/LX'}
     if([Convert]::ToHexString([IO.File]::ReadAllBytes("$work/release.bin")) -ne '00000002000000000000000000000000'){throw 'Release'}
-    $gpu=[IO.File]::ReadAllBytes("$work/cold1000.gpu")
-    if([BitConverter]::ToUInt32($gpu,$gpu.Length-12) -ne 2){throw 'Expected two swaps'}
+    $gpu=[IO.File]::ReadAllBytes("$work/cold$last.gpu")
+    $swaps=[BitConverter]::ToUInt32($gpu,$gpu.Length-12)
+    $minimum=if($InstructionBatches){2}else{48}
+    if($swaps -lt $minimum){throw "Too few swaps ($swaps)"}
+    $media=[IO.File]::ReadAllBytes("$work/cold$last.media")
+    $audio=[IO.File]::ReadAllBytes("$work/cold$last.audio")
+    if([BitConverter]::ToUInt32($media,12) -lt 41674){throw 'Media read'}
+    if(!$InstructionBatches){
+        $before=[IO.File]::ReadAllBytes("$work/save.media")
+        if([BitConverter]::ToUInt32($before,8) -ge 3){throw 'Saved too late for the directory test'}
+        if([BitConverter]::ToUInt32($media,8) -lt 6 -or [BitConverter]::ToUInt32($media,12) -lt 225872){throw 'Graphics files missing'}
+        $tga=[IO.File]::ReadAllBytes("$work/cold$last.tga")
+        $blue=$false
+        for($i=18;$i+3 -lt $tga.Length;$i+=4){
+            if($tga[$i] -gt $tga[$i+2]+32){$blue=$true;break}
+        }
+        if(!$blue){throw 'Expected blue pixels in the first logo'}
+    }
+    if(![BitConverter]::ToUInt32($audio,4)){throw 'Audio callback'}
     $results|ConvertTo-Json|Set-Content hashes.json
-    'PASS boot CPU and full state payload, CPU after seek'
+    'PASS CPU, GPU, video, audio, media, state payload, P1 and CPU after seek'
 } finally {Pop-Location}

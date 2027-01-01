@@ -55,15 +55,20 @@ static int schedule(void){
             if(t->deadline && t->deadline<soon)soon=t->deadline;
             continue;
         }
-        if(next==cpu.active && !t->wait && cpu.slice>=4096)return 1;
-        if(next==cpu.active)continue;
-        unsigned id=cpu.threads[next].wait;
+        unsigned id=t->wait;
         if(id){
             unsigned kind=cpu.handles[id].kind;
-            if(kind==5?!cpu.threads[cpu.handles[id].limit].finished:
-               kind==1?!!cpu.handles[id].count:!cpu.handles[id].count)continue;
-            cpu.threads[next].wait=0;
+            int blocked=kind==5?!cpu.threads[cpu.handles[id].limit].finished:
+                        kind==1?!!cpu.handles[id].count:!cpu.handles[id].count;
+            if(blocked && (!t->deadline || t->deadline>cpu.ticks)){
+                if(t->deadline && t->deadline<soon)soon=t->deadline;
+                continue;
+            }
+            t->wait=0;
+            if(next==cpu.active)return 1;
         }
+        if(next==cpu.active && cpu.slice>=4096)return 1;
+        if(next==cpu.active)continue;
         transfer(&cpu.threads[cpu.active],1);
         cpu.active=next;
         transfer(&cpu.threads[next],0);
@@ -174,7 +179,9 @@ static int thread_call(uint32_t pc){
         }
     }else if(pc==0x824fecbc){
         cpu.threads[cpu.active].finished=1;
+        // Publish exit status before signaling the guest dispatcher header.
         store_be(kernel+thread_base(cpu.active)+0x540,r[3]);
+        store_be(kernel+thread_base(cpu.active)+0x404,1);
         cpu.retired++;if(!schedule())cpu.fault=5;return 1;
     }else return 0;
     cpu.pc=cpu.lr&~3u;cpu.retired++;return 1;

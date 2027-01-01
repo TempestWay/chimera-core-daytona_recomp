@@ -8,9 +8,9 @@ O projeto anterior com bridge foi descontinuado. A tela do menu podia reaparecer
 
 ## Execução no miniBox
 
-O código em `native/guest.c` interpreta um subconjunto de PowerPC dentro de core.wbx. O miniBox guarda registradores, imagem em memória, pilha, dados do kernel e heap. O teste agrupa as instruções em lotes configuráveis e intercala as threads do Xbox 360. Uma operação desconhecida interrompe a CPU e registra o endereço e a causa. Não há processo auxiliar, DLL do jogo, Lua ou leitura da partida anterior.
+O código em `native/guest.c` interpreta um subconjunto de PowerPC dentro de core.wbx. O miniBox guarda registradores, imagem em memória, pilha, dados do kernel e heap. O escalonador intercala as threads do Xbox 360, inclusive a de áudio. Uma operação desconhecida interrompe a CPU e registra o endereço e a causa. Não há processo auxiliar, DLL do jogo, Lua ou leitura da partida anterior.
 
-O pacote de diagnóstico se chama `daytona_cpu_test.chimeraCore` para evitar confusão com projetos antigos. O core monta o pacote LIVE em modo de leitura, usa uma imagem de inicialização local e processa os primeiros comandos PM4 da GPU. Os avanços ainda medem lotes de instruções. A segunda troca de imagem ainda ocorre durante a inicialização.
+O pacote de diagnóstico se chama `daytona_cpu_test.chimeraCore` para evitar confusão com projetos antigos. O core monta o pacote LIVE em modo de leitura, usa uma imagem de inicialização local e processa os primeiros comandos PM4 da GPU. Cada avanço usa 1/60 de segundo do relógio virtual e entrega 800 amostras estéreo a 48 kHz. O relógio e a fila de áudio fazem parte do estado do miniBox. A velocidade real depende do custo da interpretação. A temporização da GPU é aproximada e considera um ciclo por amostra em limpezas e cópias de superfície.
 
 ## Teste local de restauração
 
@@ -18,8 +18,7 @@ O teste depende da árvore local de desenvolvimento em Windows x64 com PowerShel
 
 1. Com o default.xex original em extracted, execute `./native/fixture.ps1` para preparar os dados locais de teste. O SDK em modo ferramenta carrega a imagem durante a preparação. Nenhum código do SDK é vinculado ao core.
 2. Execute `./native/test.ps1 -Package "caminho-do-pacote-LIVE"`. Ele compila o core e usa o chimera-run oficial de 12/12 em diretórios isolados em build/native.
-3. O teste salva após 998 lotes de 107 mil passos e recarrega em processos novos. Compara a CPU, a GPU, a imagem e o conteúdo comprimido do estado com execuções desde o início nos lotes 999 e 1000. Também compara a CPU ao voltar pelo histórico e confere os bytes de entrada de P1 em um filme curto.
+3. O teste salva após 14 avanços e recarrega em processos novos. Compara CPU, GPU, imagem, áudio, contadores de mídia e conteúdo comprimido do estado com execuções desde o início após 23 e 66 avanços. Também compara a CPU ao voltar pelo histórico e confere os bytes de entrada de P1 em um filme curto.
+4. Use `-InstructionBatches` para depurar a primeira leitura de mídia. Essa opção salva após 139 lotes de 1.048.576 passos e compara os lotes 142 e 143. O teste exige que a leitura acumulada chegue a 41.674 bytes e que o driver tenha enviado blocos de áudio.
 
-Ainda faltam serviços do Xbox 360, temporização por quadro, renderização 3D e áudio do jogo. Não há validação de teclado, controle físico ou determinismo no TAStudio em corrida. Mantenha imagens, estados, código gerado e arquivos do jogo fora do Git.
-
-No diagnóstico com 181 lotes de 1.048.576 passos e entradas neutras, o core chegou a 189.778.255 instruções sem falha da CPU. O domínio Media registrou duas aberturas e zero bytes lidos pelas chamadas de arquivo do jogo. A execução terminou pelo limite do teste, ainda sem menu ou corrida.
+Os primeiros blocos de áudio ainda são silenciosos. O teste padrão cobre a abertura dos arquivos gráficos comprimidos, a leitura de mídia e o aparecimento do primeiro logotipo. O modo de rede é offline, sem perfil Xbox conectado. A GPU interpreta um subconjunto dos comandos de cópia, limpeza e desenho de sprites, com amostragem por vizinho mais próximo. Não há validação de teclado, controle físico ou determinismo no TAStudio em corrida. Mantenha imagens, estados, código gerado e arquivos do jogo fora do Git.

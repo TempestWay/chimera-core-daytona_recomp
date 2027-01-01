@@ -2,6 +2,7 @@
 // XAudio driver packets are 256 big-endian samples per channel, planar 5.1.
 static struct {
     uint32_t callback,submitted,head,count;
+    uint32_t worker,calls,nonzero,phase;
     int16_t queue[4096][2],out[800][2];
 } audio;
 static int16_t pcm(float v){
@@ -9,6 +10,22 @@ static int16_t pcm(float v){
     if(v>=1)return 32767;
     if(v<=-1)return -32768;
     return (int16_t)(v*32768);
+}
+// A guest thread invokes the driver's callback with a pointer to its context.
+// One 256-sample packet at 48 kHz lasts 17,066,666 and 2/3 guest cycles.
+static void audio_return(void){
+    Thread *t=&cpu.threads[cpu.active];
+    audio.calls++;
+    if(!audio.callback)t->suspended=1;
+    else{
+        cpu.r[3]=MODULE+0xc00;
+        cpu.pc=audio.callback;cpu.lr=0x7ffe0200;
+        audio.phase+=2;
+        t->wake=cpu.ticks+17066666+(audio.phase>=3);
+        audio.phase%=3;
+        if(audio.count>4096-256)t->suspended=1;
+    }
+    if(!schedule())cpu.fault=6;
 }
 static int audio_call(uint32_t pc){
     uint64_t *r=cpu.r;
@@ -20,9 +37,17 @@ static int audio_call(uint32_t pc){
         uint8_t *p=map(r[3],8),*out=map(r[4],4);
         if(!p || !out)return 1;
         if(audio.callback || !read_be(p,4))return 0;
+        if(!audio.worker){
+            if(cpu.thread_count==THREADS)return 0;
+            audio.worker=cpu.thread_count++;
+        }
+        init_thread(audio.worker,read_be(p,4),0);
+        Thread *t=&cpu.threads[audio.worker];
+        t->lr=0x7ffe0200;t->r[3]=MODULE+0xc00;t->wake=0;
         audio.callback=read_be(p,4);store_be(kernel+0xc00,read_be(p+4,4));
         store_be(out,0x41550000);
     }else if(pc==0x824ff4ec && r[3]==0x41550000){
+        if(audio.worker)cpu.threads[audio.worker].suspended=1;
         audio.callback=audio.head=audio.count=0;
     }else if(pc==0x824ff4dc && r[3]==0x41550000 && audio.callback){
         uint8_t *p=map(r[4],6144);if(!p)return 1;
@@ -34,12 +59,14 @@ static int audio_call(uint32_t pc){
             float common=0.70710678f*sample[2].f+0.5f*sample[3].f;
             for(unsigned c=0;c<2;c++)
                 dst[c]=pcm(0.5f*(sample[c].f+common+0.70710678f*sample[4+c].f));
+            if(dst[0] || dst[1])audio.nonzero++;
         }
         audio.submitted++;
     }else return 0;
     r[3]=0;cpu.pc=cpu.lr&~3u;cpu.retired++;return 1;
 }
 static void audio_frame(void){
+    if(audio.callback && audio.worker)cpu.threads[audio.worker].suspended=0;
     for(unsigned i=0;i<800;i++){
         for(unsigned c=0;c<2;c++)audio.out[i][c]=audio.count?audio.queue[audio.head][c]:0;
         if(audio.count){audio.head=(audio.head+1)&4095;audio.count--;}

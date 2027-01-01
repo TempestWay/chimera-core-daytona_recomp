@@ -99,7 +99,8 @@ static int present(unsigned address,unsigned w,unsigned h){
         unsigned u=x*w/WIDTH,v=y*h/HEIGHT;
         unsigned off=(fetch[0]>>31)?tiled32(u,v,pitch):4*(v*pitch+u);
         uint8_t *p=src+off;
-        uint32_t rgb=(p[0]<<16)|(p[1]<<8)|p[2];
+        // The scanout surface stores blue in the least significant byte.
+        uint32_t rgb=(p[2]<<16)|(p[1]<<8)|p[0];
         pixels[y*WIDTH+x]=0xff000000|rgb;
         colors|=rgb;
     }
@@ -162,7 +163,141 @@ static int rectangle(void){
             edram[at]=zvalue|(edram[at]&255);
         }
     }
+    // Synchronous software GPU. Charge a fixed guest cycle per sample
+    // so a stream of full-surface draws cannot run at zero virtual cost.
+    cpu.ticks+=(uint64_t)(hi[0]-lo[0])*(hi[1]-lo[1]);
     video.rectangles++;return 1;
+}
+// Full-screen textured quad with position, white diffuse color and normalized
+// UVs. Accept only the one-to-one tiled 8888 blit with no depth or blending.
+static int texture_blit(void){
+    const uint32_t *r=video.reg,*tex=r+0x4800;
+    unsigned w=1+(tex[2]&8191),h=1+((tex[2]>>13)&8191);
+    unsigned pitch=((tex[0]>>22)&511)*32;
+    if(video.length[0]!=39 || video.length[1]!=15 ||
+       !(tex[0]>>31) || (tex[1]&255)!=6 || (tex[3]&4095)!=0xc14 ||
+       w>1920 || h>1080 || w>pitch || w!=(r[0x2000]&0x3ffff) ||
+       (r[0x2001]&0xf0000) || (r[0x2200]&7) || (r[0x2104]&15)!=15 ||
+       r[0x4120]!=0x40000000 || r[0x4125]!=0x40000000 ||
+       r[0x412c]!=0xbf800000 || r[0x412d]!=0xbf800000)return 0;
+    uint8_t *src=gpu_ptr(tex[1]&~4095u,pitch*((h+31)&~31u)*4);
+    uint8_t *pos=gpu_ptr(r[0x48be]&~3u,48),*color=gpu_ptr(r[0x48b8]&~3u,16);
+    uint8_t *uv=gpu_ptr(r[0x48ae]&~3u,32);
+    if(!src || !pos || !color || !uv)return 0;
+    for(unsigned i=0;i<4;i++){
+        if(read_be(pos+12*i,4)!=(i>=2?0x3f800000:0) ||
+           read_be(pos+12*i+4,4)!=((i==0 || i==3)?0x3f800000:0) ||
+           read_be(color+i*4,4)!=0xffffffffu)return 0;
+        union {unsigned u;float f;} u,v;
+        u.u=read_be(uv+8*i,4);v.u=read_be(uv+8*i+4,4);
+        if(!(u.f>=0 && v.f>=0 && u.f*w>= (i>=2?w-1:0) && u.f*w<(i>=2?w:1)
+             && v.f*h>= (i==1 || i==2?h-1:0) && v.f*h<(i==1 || i==2?h:1)))return 0;
+    }
+    for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++){
+        const uint8_t *p=src+tiled32(x,y,pitch);
+        edram[sample_index(r[0x2001]&2047,w,x,y)]=p[2]|p[1]<<8|p[0]<<16|(uint32_t)p[3]<<24;
+    }
+    cpu.ticks+=w*h;
+    return 1;
+}
+static float component(uint32_t bits){
+    union {uint32_t u;float f;} v={bits};return v.f;
+}
+// Decode a BC3 texel. The two independent index streams are little endian.
+static uint32_t bc3(const uint8_t *block,unsigned i){
+    unsigned ai=(block[2+i*3/8]|block[3+i*3/8]<<8)>>(i*3%8)&7;
+    unsigned a0=block[0],a1=block[1],alpha;
+    if(ai<2)alpha=block[ai];
+    else if(a0>a1)alpha=((8-ai)*a0+(ai-1)*a1)/7;
+    else if(ai<6)alpha=((6-ai)*a0+(ai-1)*a1)/5;
+    else alpha=ai==7?255:0;
+    unsigned ci=block[12+i/4]>>(2*(i%4))&3;
+    unsigned c0=block[8]|block[9]<<8,c1=block[10]|block[11]<<8;
+    uint32_t result=alpha<<24;
+    for(unsigned k=0;k<3;k++){
+        unsigned shift=k==0?11:k==1?5:0,mask=k==1?63:31;
+        unsigned p=((c0>>shift)&mask)*255/mask,q=((c1>>shift)&mask)*255/mask;
+        unsigned c=ci==0?p:ci==1?q:ci==2?(2*p+q)/3:(p+2*q)/3;
+        result|=c<<(8*k);
+    }
+    return result;
+}
+// Orthographic triangle strips with separate position, color and UV streams.
+static int sprite_strip(unsigned vertices){
+    if(vertices<4 || (vertices-4)%6)return 0;
+    const uint32_t *r=video.reg,*tex=r+0x4800;
+    unsigned w=1+(tex[2]&8191),h=1+((tex[2]>>13)&8191);
+    unsigned pitch=((tex[0]>>22)&511)*32,screen=r[0x2000]&16383;
+    int tiled=tex[0]>>31;
+    if(video.length[0]!=39 || video.length[1]!=15 ||
+       (tex[1]&255)!=20 || (tex[3]&4095)!=0xd10 || !screen || w>pitch ||
+       (r[0x2000]&0x30000) || r[0x2201]!=0x1000706 || (r[0x2200]&3) ||
+       (r[0x2104]&15)!=15 || screen>1920)return 0;
+    unsigned blocks=tiled?((pitch+127)/128)*32:pitch/4;
+    unsigned rows=tiled?((h+127)/128)*32:(h+3)/4;
+    uint8_t *src=gpu_ptr(tex[1]&~4095u,blocks*rows*16);
+    unsigned ps=(video.shader[0][11]&255)*4,cs=(video.shader[0][14]&255)*4;
+    unsigned ts=(video.shader[0][17]&255)*4;
+    uint8_t *pos=gpu_ptr(r[0x48be]&~3u,(vertices-1)*ps+12),*color=gpu_ptr(r[0x48b8]&~3u,(vertices-1)*cs+4);
+    uint8_t *uv=gpu_ptr(r[0x48ae]&~3u,(vertices-1)*ts+8);
+    if(!src || !pos || !color || !uv)return 0;
+    // Adjacent quads are linked by two repeated vertices.
+    for(unsigned first=0;first<vertices;first+=6){
+        if(first){pos+=6*ps;color+=6*cs;uv+=6*ts;}
+        float x[4],y[4],u[4],v[4];
+        uint32_t tint=read_be(color,4);
+        for(unsigned i=0;i<4;i++){
+            float a=component(read_be(pos+i*ps,4)),b=component(read_be(pos+i*ps+4,4));
+            float z=component(read_be(pos+i*ps+8,4));
+            float d=z*component(r[0x412b])+component(r[0x412f]);
+            if(!(d>0))return 0;
+            x[i]=(a*component(r[0x4120])+component(r[0x412c]))/d*component(r[0x210f])+component(r[0x2110]);
+            y[i]=(b*component(r[0x4125])+component(r[0x412d]))/d*component(r[0x2111])+component(r[0x2112]);
+            u[i]=component(read_be(uv+i*ts,4));v[i]=component(read_be(uv+i*ts+4,4));
+            if(!(u[i]>=-1 && u[i]<=2 && v[i]>=-1 && v[i]<=2) || read_be(color+i*cs,4)!=tint)return 0;
+        }
+        if(x[0]!=x[1] || x[2]!=x[3] || y[0]!=y[2] || y[1]!=y[3] ||
+           !(x[2]>x[0] && y[1]>y[0]))return 0;
+        unsigned bottom=(r[0x2082]>>16)&16383;
+        if(bottom>1080)return 0;
+        if(!(tint>>24))continue;
+        unsigned left=x[0]<=0?0:x[0]>=screen?screen:(unsigned)x[0];
+        unsigned top=y[0]<=0?0:y[0]>=bottom?bottom:(unsigned)y[0];
+        unsigned right=x[2]>=screen?screen:x[2]<=0?0:(unsigned)x[2]+1;
+        unsigned end=y[1]>=bottom?bottom:y[1]<=0?0:(unsigned)y[1]+1;
+        cpu.ticks+=(right-left)*(end-top);
+        for(unsigned j=top;j<end;j++){
+            float fy=(j+0.5f-y[0])/(y[1]-y[0]);
+            if(fy<0 || fy>=1)continue;
+            for(unsigned i=left;i<right;i++){
+                float fx=(i+0.5f-x[0])/(x[2]-x[0]);
+                if(fx<0 || fx>=1)continue;
+                float s=u[0]+fx*(u[2]-u[0])+fy*(u[1]-u[0]);
+                float t=v[0]+fx*(v[2]-v[0])+fy*(v[1]-v[0]);
+                unsigned tx=s<=0?0:s>=1?w-1:(unsigned)(s*w),ty=t<=0?0:t>=1?h-1:(unsigned)(t*h);
+                unsigned bx=tx/4,by=ty/4,off=16*(by*blocks+bx);
+                if(tiled){
+                    unsigned tile=(by/32)*(blocks/32)+bx/32;
+                    unsigned lane=(bx&7)+4*(by&14);
+                    unsigned bank=((bx/8)+(by&8)/4)&3;
+                    off=tile*16384+(lane/16)*4096+(by&16)*128+((lane&14)<<7)
+                        +bank*64+(lane&1)*32+(by&1)*16;
+                }
+                uint32_t c=bc3(src+off,4*(ty&3)+(tx&3));
+                unsigned alpha=((c>>24)*(tint>>24)+127)/255;
+                if(!alpha)continue;
+                uint32_t *p=edram+sample_index(r[0x2001]&2047,screen,i,j);
+                uint32_t out=alpha<<24;
+                for(unsigned k=0;k<3;k++){
+                    unsigned f=(((c>>(k*8))&255)*((tint>>(16-k*8))&255)+127)/255;
+                    unsigned bg=(*p>>(k*8))&255;
+                    out|=((alpha*f+(255-alpha)*bg+127)/255)<<(k*8);
+                }
+                *p=out;
+            }
+        }
+    }
+    return 1;
 }
 static int resolve_color(void){
     const uint32_t *r=video.reg;
@@ -193,6 +328,7 @@ static int resolve_color(void){
         if((r[0x2080]&0x7fff) || (int)y0+offset<0 || (int)y1+offset>(int)height)return 0;
         y0+=offset;y1+=offset;
     }
+    cpu.ticks+=(uint64_t)(x1-x0)*(y1-y0)*(tiled_pass?4:1);
     for(unsigned y=y0;y<y1;y++)for(unsigned x=x0;x<x1;x++){
         uint32_t c=edram[sample_index(base,width,x,y)];
         if(tiled_pass){
@@ -256,6 +392,9 @@ static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budg
             if(!gpu_reg(h&2047,a[0]) || !gpu_reg((h>>11)&2047,a[1]))return 0;
         }else{
             if((h&1) && !(video.bins[0]&video.bins[2]) && !(video.bins[1]&video.bins[3])){
+                // Resume counts stream positions, including predicated-out
+                // packets. The bin mask may already differ when a wait resumes.
+                if(!indirect)video.processed++;
                 cursor+=n;continue;
             }
             if(((h>>8)&127)==0x36){
@@ -297,6 +436,8 @@ static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budg
                 unsigned draw=a[pos],mode=video.reg[0x2208]&7;
                 // No surface, zero color write masks, depth and stencil disabled.
                 // Restrict this to the single-point startup draw without memory exports.
+                if(mode==4 && (draw&65535)==0x86 && sprite_strip(draw>>16))break;
+                if(mode==4 && draw==0x4008d && texture_blit())break;
                 if(mode==6 && draw==0x30088 && resolve_color())break;
                 if((mode==4 || mode==5) && draw==0x30088 && rectangle())break;
                 if(mode && (mode!=4 || draw!=0x10081 ||
@@ -396,6 +537,9 @@ static void gpu_interrupt(void){
     for(unsigned i=0;i<128;i++)for(unsigned j=0;j<16;j++)
         video.interrupted.vr[i][j]=cpu.threads[cpu.active].vr[i][j];
     video.irq_active=cpu.active+1;
+    // Preserve leaf temporaries and saved LR below the interrupted stack pointer.
+    // Use a separate frame below the guest ABI red zone, aligned to 16 bytes.
+    cpu.r[1]=(cpu.r[1]-512)&~15ull;
     cpu.pc=video.callback;cpu.lr=0x7ffe0100;
     cpu.r[3]=source;cpu.r[4]=video.context;cpu.has_reservation=0;
 }

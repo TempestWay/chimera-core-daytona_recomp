@@ -107,8 +107,10 @@ __attribute__((target("fma"))) static double fused(double x,double z,double y){
 #include "threads.h"
 #include "audio.h"
 #include "video.h"
+
 __attribute__((target("sse4.1"))) static void step(void){
     uint32_t pc=cpu.pc,next=pc+4;
+    if(pc==0x7ffe0200 && audio.worker && audio.worker==cpu.active){audio_return();return;}
     if(pc==0x7ffe0100 && video.irq_active==cpu.active+1){finish_irq();return;}
     if(pc<0x82120000 || pc>=0x824ff72c || (pc&3)){cpu.fault=3;return;}
     uint32_t w=cpu.opcode=read_be(image+(pc-BASE),4);
@@ -355,13 +357,47 @@ __attribute__((target("sse4.1"))) static void step(void){
         store_be(dest,(n<<16)|(r[4]?n+1:0));store_be(dest+4,r[4]);
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
+    if(pc==0x824fed5c){ // RtlNtStatusToDosError
+        switch((uint32_t)r[3]){
+        case 0:break;
+        case 0xc000007a:r[3]=127;break;
+        case 0x103:r[3]=997;break;
+        case 0x102:r[3]=1460;break;
+        case 0x80000006:r[3]=18;break;
+        case 0xc0000011:r[3]=38;break;
+        case 0xc000000f:case 0xc0000034:r[3]=2;break;
+        case 0xc000000d:r[3]=87;break;
+        case 0xc0000022:r[3]=5;break;
+        case 0xc0000008:r[3]=6;break;
+        default:goto unsupported;
+        }
+        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
     if(pc==0x824fec6c){
         cpu.cache_elements=r[3];r[3]=0;
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
-    if(pc==0x824ff2bc || pc==0x824ff20c){
-        // Offline machine. Never initialize host sockets.
-        r[3]=10091; // WSASYSNOTREADY
+    // Offline network stack. Initialize guest state without opening host sockets.
+    if(pc==0x824ff2bc || pc==0x824ff20c || pc==0x824ff2cc || pc==0x824ff21c){
+        if(pc==0x824ff2bc){
+            uint8_t *p=map(r[5],400);if(!p)return;
+            for(unsigned i=0;i<400;i++)p[i]=0;
+            store_be(p,((r[4]&65535)<<16)|0x0202);
+        }
+        r[3]=0;
+        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
+    if(pc==0x824fe89c || pc==0x824fe86c || pc==0x824fe88c || pc==0x824fe8fc){
+        // No signed-in profile. A connected local controller is independent of XUID.
+        r[3]=pc==0x824fe89c?0:1317;
+        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
+    if(pc==0x824fe9cc){
+        unsigned id=1;
+        while(id<512 && cpu.handles[id].kind)id++;
+        if(id==512)goto unsupported;
+        cpu.handles[id].kind=4;cpu.handles[id].count=0;
+        r[3]=id*4;
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
     if(pc==0x824fe83c || pc==0x824fe84c){ // Offline, no dashboard notifications.
@@ -492,9 +528,17 @@ __attribute__((target("sse4.1"))) static void step(void){
                 }
                 uint8_t *t=map(r[6],8);
                 if(!t)return;
-                if(read_be(t,8))goto unsupported;
+                Thread *caller=&cpu.threads[cpu.active];
+                if(!caller->deadline)caller->deadline=deadline(read_be(t,8));
+                if(caller->deadline>cpu.ticks){
+                    caller->wait=id;
+                    if(!schedule())cpu.fault=6;
+                    return;
+                }
                 status=0x102;
             }
+            cpu.threads[cpu.active].deadline=0;
+            cpu.threads[cpu.active].wait=0;
         }else if(pc==0x824fecfc && kind==1 && cpu.handles[id].owner==cpu.active && *count)--*count;
         else if(pc==0x824ff5ac && kind==2){
             if(r[4]>cpu.handles[id].limit-*count)goto unsupported;
@@ -547,17 +591,6 @@ __attribute__((target("sse4.1"))) static void step(void){
         store_be(out,address);r[3]=address?0:0xc000007a;
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
-    if(pc==0x824fed5c){
-        switch((uint32_t)r[3]){
-        case 0:break;
-        case 0xc000007a:r[3]=127;break;
-        case 0xc0000008:r[3]=6;break;
-        case 0xc000000d:r[3]=87;break;
-        case 0xc000000f:case 0xc0000034:r[3]=2;break;
-        default:goto unsupported;
-        }
-        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
-    }
     switch(op){
     case 4:{
         uint8_t (*vr)[16]=cpu.threads[cpu.active].vr;
@@ -568,10 +601,31 @@ __attribute__((target("sse4.1"))) static void step(void){
             for(unsigned i=0;i<16;i++)vr[d][i]=v;
             break;
         }
+        if(vx==0x28c){
+            uint32_t word=read_be(vr[b]+4*(a&3),4);
+            for(unsigned i=0;i<4;i++)store_be(vr[d]+4*i,word);
+            break;
+        }
         if(vx==0x104 || vx==0x484 || vx==0x4c4 || vx==0x404){
             for(unsigned i=0;i<16;i++){
                 unsigned x=vr[a][i],y=vr[b][i];
                 vr[d][i]=vx==0x104?x<<(y&7):vx==0x484?x|y:vx==0x4c4?x^y:x&y;
+            }
+            break;
+        }
+        if((vx&1023)==0x206){ // vcmpgtub
+            unsigned hits=0;
+            for(unsigned i=0;i<16;i++){
+                unsigned hit=vr[a][i]>vr[b][i];
+                vr[d][i]=0u-hit;hits+=hit;
+            }
+            if(vx&1024)cpu.cr=(cpu.cr&~0xf0u)|(hits==16?128:hits?0:32);
+            break;
+        }
+        if((vx&63)==42){ // vsel
+            for(unsigned i=0;i<16;i++){
+                unsigned mask=vr[(w>>6)&31][i];
+                vr[d][i]=(vr[a][i]&~mask)|(vr[b][i]&mask);
             }
             break;
         }
@@ -633,6 +687,25 @@ __attribute__((target("sse4.1"))) static void step(void){
         unsigned vd=d+((w&12)<<3),vb=b+((w&3)<<5);
         unsigned fn=(w>>4)&127;
         uint32_t value;
+        if((w&0x730)==0x710){ // vrlimi128
+            unsigned rot=(w>>6)&3;
+            uint32_t temp[4];
+            for(unsigned i=0;i<4;i++)temp[i]=read_be(vr[vb]+4*((i+rot)&3),4);
+            for(unsigned i=0;i<4;i++)if(a&(8>>i))store_be(vr[vd]+4*i,temp[i]);
+            break;
+        }
+        unsigned cmp=w&0x390;
+        if(cmp==0 || cmp==0x80 || cmp==0x100 || cmp==0x200){
+            unsigned va=a+(w&32)+((w&0x400)>>4),hits=0;
+            for(unsigned i=0;i<16;i+=4){
+                union {uint32_t u;float f;} x,y;
+                x.u=read_be(vr[va]+i,4);y.u=read_be(vr[vb]+i,4);
+                unsigned hit=cmp==0?x.f==y.f:cmp==0x80?x.f>=y.f:cmp==0x100?x.f>y.f:x.u==y.u;
+                hits+=hit;store_be(vr[vd]+i,0u-hit);
+            }
+            if(w&64)cpu.cr=(cpu.cr&~0xf0u)|(hits==4?128:hits?0:32);
+            break;
+        }
         if((w&0x3d0)==0xd0){
             unsigned va=a+(w&32)+((w&0x400)>>4);
             for(unsigned i=0;i<16;i+=4){
@@ -870,6 +943,14 @@ __attribute__((target("sse4.1"))) static void step(void){
         break;
     }
     case 31:
+        // Low-priority spin hint (or r1,r1,r1). Allow virtual time to
+        // progress between polls without crossing a display interrupt.
+        if(w==0x7c210b78 && !video.irq_active && (cpu.msr&0x8000) &&
+           video.callback && video.pending && cpu.ticks<video.next_vblank){
+            uint64_t remaining=video.next_vblank-cpu.ticks;
+            cpu.ticks+=remaining<32000?remaining:32000;
+            break;
+        }
         if((xo==0 || xo==32) && (d&1)){
             uint64_t bias=xo==32?1ull<<63:0;
             compare(d>>2,(int64_t)(r[a]^bias),(int64_t)(r[b]^bias));break;
@@ -947,6 +1028,18 @@ __attribute__((target("sse4.1"))) static void step(void){
             if(code==663){v.f=cpu.fp[d].f;store_be(p,v.bits);}
             if(code==727){store_be(p,cpu.fp[d].bits>>32);store_be(p+4,cpu.fp[d].bits);}
             if(update)r[a]=(uint32_t)(ra+r[b]);
+            break;
+        }
+        if(xo==534 || xo==790 || xo==662 || xo==918 || xo==532 || xo==660){
+            unsigned n=xo==532 || xo==660?8:xo==790 || xo==918?2:4;
+            uint8_t *p=map(ra+r[b],n);if(!p)return;
+            if(xo==534 || xo==790 || xo==532){
+                uint64_t value=0;
+                for(unsigned i=0;i<n;i++)value|=(uint64_t)p[i]<<(8*i);
+                r[d]=value;
+            }else{
+                for(unsigned i=0;i<n;i++)p[i]=r[d]>>(8*i);
+            }
             break;
         }
         if(xo==983){
@@ -1071,6 +1164,7 @@ __attribute__((target("sse4.1"))) static void step(void){
         if((op>=58 && (w&2)) || (update && (!a || (load && d==a))))goto unsupported;
         unsigned n=op>=58?8:op>=40?2:(op&3)>=2?1:4;
         uint32_t addr=ra+(op>=58?(imm&~3):imm);
+
         if(op==32 && addr==0x7fc86544u){r[d]=1;break;}
         if(op==36 && addr==0x7fc86110u){video.irq_data=r[d];break;}
         if(op==36 && addr==0x7fc80714u){
@@ -1160,10 +1254,22 @@ static void latch_pad(void){
         store_be(cpu.pad+4,keys);store_be(cpu.pad+8,stick);
     }
 }
+#if STEPS == 0
+static uint64_t frame_deadline;
+static unsigned frame_phase;
+#endif
 ECL_EXPORT void FrameAdvance(uint64_t frame){
     (void)frame;
     latch_pad();
+#if STEPS == 0
+    // Carry the fractional third and any overshoot by a synchronous GPU
+    // submission across frames. Both counters are part of the miniBox state.
+    frame_deadline+=53333333u+(frame_phase==2);
+    frame_phase=(frame_phase+1)%3;
+    while(cpu.ticks<frame_deadline && !cpu.fault){
+#else
     for(unsigned i=0;i<STEPS && !cpu.fault;i++){
+#endif
         if(cpu.threads[cpu.active].suspended && !schedule()){cpu.fault=6;break;}
         if(!video.irq_active && ++cpu.slice>=4096 && (cpu.msr&0x8000)){schedule();cpu.slice=0;}
         cpu.ticks++;
@@ -1179,8 +1285,8 @@ ECL_EXPORT int GetVideoWidth(void){return WIDTH;}
 ECL_EXPORT int GetVideoHeight(void){return HEIGHT;}
 ECL_EXPORT int16_t *GetAudio(void){return &audio.out[0][0];}
 ECL_EXPORT int GetAudioSampleCount(void){return 800;}
-ECL_EXPORT int GetMemoryDomainCount(void){return 11;}
-ECL_EXPORT const char *GetMemoryDomainName(int i){return i==0?"CPU":i==1?"RAM":i==2?"Stack":i==3?"Kernel":i==4?"Heap":i==5?"Physical":i==6?"Pad":i==7?"Scheduler":i==8?"GPU":i==9?"Ring":i==10?"Media":0;}
-ECL_EXPORT uint8_t *GetMemoryDomainPtr(int i){return i==0?(uint8_t*)&cpu:i==1?image:i==2?stack:i==3?kernel:i==4?heap:i==5?physical:i==6?cpu.pad:i==7?(uint8_t*)&cpu.active:i==8?(uint8_t*)&video:i==9?physical+(video.ring>=PHYS && video.ring-PHYS<=sizeof physical-32768?video.ring-PHYS:0):i==10?(uint8_t*)&media:0;}
-ECL_EXPORT int64_t GetMemoryDomainSize(int i){return i==0?sizeof cpu:i==1?sizeof image:i==2?sizeof stack:i==3?sizeof kernel:i==4?sizeof heap:i==5?sizeof physical:i==6?sizeof cpu.pad:i==7?16:i==8?sizeof video:i==9?32768:i==10?sizeof media:0;}
+ECL_EXPORT int GetMemoryDomainCount(void){return 12;}
+ECL_EXPORT const char *GetMemoryDomainName(int i){return i==0?"CPU":i==1?"RAM":i==2?"Stack":i==3?"Kernel":i==4?"Heap":i==5?"Physical":i==6?"Pad":i==7?"Scheduler":i==8?"GPU":i==9?"Ring":i==10?"Media":i==11?"Audio":0;}
+ECL_EXPORT uint8_t *GetMemoryDomainPtr(int i){return i==0?(uint8_t*)&cpu:i==1?image:i==2?stack:i==3?kernel:i==4?heap:i==5?physical:i==6?cpu.pad:i==7?(uint8_t*)&cpu.active:i==8?(uint8_t*)&video:i==9?physical+(video.ring>=PHYS && video.ring-PHYS<=sizeof physical-32768?video.ring-PHYS:0):i==10?(uint8_t*)&media:i==11?(uint8_t*)&audio:0;}
+ECL_EXPORT int64_t GetMemoryDomainSize(int i){return i==0?sizeof cpu:i==1?sizeof image:i==2?sizeof stack:i==3?sizeof kernel:i==4?sizeof heap:i==5?sizeof physical:i==6?sizeof cpu.pad:i==7?16:i==8?sizeof video:i==9?32768:i==10?sizeof media:i==11?sizeof audio:0;}
 ECL_EXPORT int GetMemoryDomainWritable(int i){return 0;}

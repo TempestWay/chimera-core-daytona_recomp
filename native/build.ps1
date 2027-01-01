@@ -1,4 +1,7 @@
-param([ValidateRange(1,1048576)][int]$Steps=1,[switch]$Probe)
+param([ValidateRange(0,1048576)][int]$Steps=0,[switch]$Probe,[switch]$Interactive)
+if($Interactive -and ($Probe -or $Steps)){throw 'Interactive builds require the frame clock'}
+$coreName=if($Interactive){'daytona_recomp'}else{'daytona_cpu_test'}
+$displayName=if($Interactive){'Daytona USA XBLA (native, experimental)'}else{'Daytona PPC instruction test'}
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
 $kit=(Resolve-Path "$PSScriptRoot/../../lp-kit").Path
@@ -10,8 +13,8 @@ try {
     & "$llvm/ld.lld.exe" -static --no-relax -T "$PSScriptRoot/mini.ld" guest.o -o core.wbx
     $buttons='Up Down Left Right A B X Y LB RB Start Back LT RT'.Split(' ')
     @{
-        coreName='daytona_cpu_test';kind='game';systemId='DAYTONACPU'
-        systemNames=@{DAYTONACPU='Daytona PPC instruction test'}
+        coreName=$coreName;kind='game';systemId='DAYTONACPU'
+        systemNames=@{DAYTONACPU=$displayName}
         author='TempestWay';version='0.0.1';runsOn=@('windows-x86_64')
         romFile='rom';deterministic=$false;memoryLayoutMiB=@(4,4,4,4,4)
         video=@{drawEveryFrame=$true;width=960;height=540;vsyncNumerator=60;vsyncDenominator=1;getBgra='GetVideoBgra'}
@@ -26,7 +29,7 @@ try {
     )}|ConvertTo-Json -Depth 8|Set-Content file_slots.json
     @{texts=@{pkg='Daytona USA World';img='CPU image';live='Original LIVE package 58410B1D';local='Local boot.img from the same XEX'}}|ConvertTo-Json|Set-Content en.json
     Get-Content "$kit/extern/jsmn/LICENSE"|Set-Content LICENSES.md
-    $name=if($Probe){'probe.chimeraCore'}else{'daytona_cpu_test.chimeraCore'}
+    $name=if($Probe){'probe.chimeraCore'}else{"$coreName.chimeraCore"}
     if(Test-Path $name){Remove-Item -LiteralPath $name}
     $zip=[IO.Compression.ZipFile]::Open("$dir/$name",'Create')
     try {[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$dir/en.json","languages/en.json")
