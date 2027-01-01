@@ -256,22 +256,37 @@ static int sprite_strip(unsigned vertices){
             u[i]=component(read_be(uv+i*ts,4));v[i]=component(read_be(uv+i*ts+4,4));
             if(!(u[i]>=-1 && u[i]<=2 && v[i]>=-1 && v[i]<=2) || read_be(color+i*cs,4)!=tint)return 0;
         }
-        if(x[0]!=x[1] || x[2]!=x[3] || y[0]!=y[2] || y[1]!=y[3] ||
-           !(x[2]>x[0] && y[1]>y[0]))return 0;
+        // Invert the screen-space basis of an affine quad. The two
+        // edges may point left/up, and rotated sprites need not have
+        // exactly equal coordinates after the guest's matrix multiply.
+        float ax=x[2]-x[0],ay=y[2]-y[0],bx=x[1]-x[0],by=y[1]-y[0];
+        float det=ax*by-ay*bx;
+        if(!__builtin_isfinite(det) ||
+           !(__builtin_fabsf(x[3]-x[1]-ax)<0.01f &&
+             __builtin_fabsf(y[3]-y[1]-ay)<0.01f))return 0;
+        if(det==0)continue;
         unsigned bottom=(r[0x2082]>>16)&16383;
         if(bottom>1080)return 0;
         if(!(tint>>24))continue;
-        unsigned left=x[0]<=0?0:x[0]>=screen?screen:(unsigned)x[0];
-        unsigned top=y[0]<=0?0:y[0]>=bottom?bottom:(unsigned)y[0];
-        unsigned right=x[2]>=screen?screen:x[2]<=0?0:(unsigned)x[2]+1;
-        unsigned end=y[1]>=bottom?bottom:y[1]<=0?0:(unsigned)y[1]+1;
+        float xmin=x[0],xmax=x[0],ymin=y[0],ymax=y[0];
+        for(unsigned i=1;i<4;i++){
+            if(x[i]<xmin)xmin=x[i];
+            if(x[i]>xmax)xmax=x[i];
+            if(y[i]<ymin)ymin=y[i];
+            if(y[i]>ymax)ymax=y[i];
+        }
+        unsigned left=xmin<=0?0:xmin>=screen?screen:(unsigned)xmin;
+        unsigned top=ymin<=0?0:ymin>=bottom?bottom:(unsigned)ymin;
+        unsigned right=xmax>=screen?screen:xmax<=0?0:(unsigned)xmax+1;
+        unsigned end=ymax>=bottom?bottom:ymax<=0?0:(unsigned)ymax+1;
         cpu.ticks+=(right-left)*(end-top);
         for(unsigned j=top;j<end;j++){
-            float fy=(j+0.5f-y[0])/(y[1]-y[0]);
-            if(fy<0 || fy>=1)continue;
+            float dy=j+0.5f-y[0];
             for(unsigned i=left;i<right;i++){
-                float fx=(i+0.5f-x[0])/(x[2]-x[0]);
-                if(fx<0 || fx>=1)continue;
+                float dx=i+0.5f-x[0];
+                float fx=ay==0 && bx==0?dx/ax:(dx*by-dy*bx)/det;
+                float fy=ay==0 && bx==0?dy/by:(dy*ax-dx*ay)/det;
+                if(!(fx>=0 && fx<1 && fy>=0 && fy<1))continue;
                 float s=u[0]+fx*(u[2]-u[0])+fy*(u[1]-u[0]);
                 float t=v[0]+fx*(v[2]-v[0])+fy*(v[1]-v[0]);
                 unsigned tx=s<=0?0:s>=1?w-1:(unsigned)(s*w),ty=t<=0?0:t>=1?h-1:(unsigned)(t*h);

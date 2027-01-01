@@ -1,4 +1,8 @@
-param([Parameter(Mandatory)][string]$Package,[switch]$InstructionBatches)
+param([Parameter(Mandatory)][string]$Package,[switch]$InstructionBatches,
+      [ValidateRange(0,100000)][int]$ReplayTo=0)
+if($ReplayTo -and ($InstructionBatches -or $ReplayTo -lt 2)){
+    throw 'ReplayTo needs at least two advances on the frame clock'
+}
 $files=Split-Path -LiteralPath $Package
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -24,7 +28,7 @@ Push-Location $work
 try {
     if((Get-FileHash "$dir/boot.img").Hash -ne 'BE2948416C6B68680C545229F53ED69DA85875456EF8BE579F8D2CE9AC4C646A'){throw 'Unexpected local CPU fixture'}
     $neutral='||    0,..............|'
-    @($neutral)*$last|Set-Content -Encoding ascii neutral.txt
+    @($neutral)*[Math]::Max($last,$ReplayTo)|Set-Content -Encoding ascii neutral.txt
     & $run --new-project boot.chimeraProject $core --file "xbla=$Package" --file "boot=$dir/boot.img" --movie neutral.txt
     $results=@{}
     $domains='CPU','State','GPU','Video','Audio','Media'
@@ -45,7 +49,12 @@ try {
         try {$results["$name.State"]=[Convert]::ToHexString($sha.ComputeHash($state,$offset,($state.Length-$offset)))}finally{$sha.Dispose()}
         $count=[BitConverter]::ToUInt64($data,16)
         $pc=[BitConverter]::ToUInt32($data,0)
-        if([BitConverter]::ToUInt32($data,4)){throw "CPU stopped at $pc"}
+        $fault=[BitConverter]::ToUInt32($data,4)
+        if($fault){
+            $gpu=[IO.File]::ReadAllBytes("$work/$name.gpu")
+            throw ('{0} fault={1} PC={2:X8} address={3:X8} PM4={4:X8} dumps={5}' -f $name,$fault,$pc,
+                [BitConverter]::ToUInt32($data,12),[BitConverter]::ToUInt32($gpu,68),$work)
+        }
         "$name steps=$count PC={0:X8}" -f $pc |Write-Host
         return $count
     }
@@ -55,6 +64,19 @@ try {
                 throw "Mismatch $domain ($left vs $right)"
             }
         }
+    }
+    if($ReplayTo){
+        # Record the checkpoint during the uninterrupted run. The movie is
+        # neutral throughout, so the replay can start at movie offset zero.
+        $distance=[Math]::Min(150,[int][Math]::Floor($ReplayTo/2))
+        $checkpoint=$ReplayTo-$distance
+        $cold=Invoke-Boot baseline $ReplayTo @('--save-state-file',"$($checkpoint-1)=checkpoint.state")
+        $continued=Invoke-Boot continued $distance @('--state-file','checkpoint.state')
+        $results|ConvertTo-Json|Set-Content hashes.json
+        if(!$cold -or $continued -ne $cold){throw 'Instruction count changed after load'}
+        Compare-Domains baseline continued
+        "PASS $checkpoint -> $ReplayTo CPU, GPU, video, audio, media and state payload in $work"
+        return
     }
     $saved=Invoke-Boot save $point
     if($InstructionBatches -and ($saved -lt 145700000 -or $saved -gt 145760000)){throw 'save position'}
@@ -66,7 +88,7 @@ try {
     }
     & $run --project boot.chimeraProject $core --files $dir --files $files --frames $last --greenzone-period $period --seek $seek --stop-at-seek --dump CPU=seek.cpu |Out-Host
     if((Get-FileHash seek.cpu).Hash -ne $results["cold$seek.CPU"]){throw 'seek'}
-    @('||16384,....A........R|','||    0,..............|')|Set-Content -Encoding ascii pad.txt
+    @('||16384,....A........R|','||    0,..............|','||-32767,UDLRABXYLRSBLR|','||-32767,UDLRABXYLRSBLR|')|Set-Content -Encoding ascii pad.txt
     & $run --new-project pad.chimeraProject $core --file "xbla=$Package" --file "boot=$dir/boot.img" --movie pad.txt
     & $run --project pad.chimeraProject $core --files $dir --files $files --frames 1 --dump Pad=press.bin --dump Scheduler=sched.bin --state-file save.state
     & $run --project pad.chimeraProject $core --files $dir --files $files --frames 2 --dump Pad=release.bin --state-file save.state
@@ -74,6 +96,14 @@ try {
     if([BitConverter]::ToUInt32($sched,4) -lt 4 -or ![BitConverter]::ToUInt32($sched,12)){throw 'Scheduler'}
     if([Convert]::ToHexString([IO.File]::ReadAllBytes("$work/press.bin")) -ne '00000001100000FF4000000000000000'){throw 'A/RT/LX'}
     if([Convert]::ToHexString([IO.File]::ReadAllBytes("$work/release.bin")) -ne '00000002000000000000000000000000'){throw 'Release'}
+    # Hold all digital inputs across a state boundary. The packet counter
+    # must not advance again until a button or the steering value changes.
+    & $run --project pad.chimeraProject $core --files $dir --files $files --frames 4 --state-file save.state --save-state-file 2=held.state --dump Pad=held.bin
+    if([Convert]::ToHexString([IO.File]::ReadAllBytes("$work/held.bin")) -ne '00000003F33FFFFF8001000000000000'){throw 'Buttons/LX/packet counter'}
+    '||-32767,UDLRABXYLRSBLR|'|Set-Content -Encoding ascii held.txt
+    & $run --new-project held.chimeraProject $core --file "xbla=$Package" --file "boot=$dir/boot.img" --movie held.txt
+    & $run --project held.chimeraProject $core --files $dir --files $files --frames 1 --state-file held.state --dump Pad=continued.bin
+    if((Get-FileHash held.bin).Hash -ne (Get-FileHash continued.bin).Hash){throw 'Held input after load'}
     $gpu=[IO.File]::ReadAllBytes("$work/cold$last.gpu")
     $swaps=[BitConverter]::ToUInt32($gpu,$gpu.Length-12)
     $minimum=if($InstructionBatches){2}else{48}
