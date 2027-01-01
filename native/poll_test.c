@@ -42,9 +42,27 @@ static void test(void){
         cpu.r[6]=STACK;cpu.r[7]=24;step();
         if(cpu.r[3] || cpu.context_count!=1 || cpu.contexts[0].value!=i){cpu.fault=104;return;}
     }
+    // Size negotiation, populated int32 records and event completion.
+    store_be(stack+64,0x10040015);store_be(stack+68,0x10040027);
+    store_be(stack+72,0x10040026);store_be(stack+76,0x10040003);
+    store_be(stack+80,0);store_be(stack+4096+84,0);
+    cpu.r[3]=cpu.r[4]=cpu.r[5]=cpu.r[6]=0;cpu.r[7]=4;
+    cpu.r[8]=STACK+64;cpu.r[9]=STACK+80;cpu.r[10]=0;
+    cpu.pc=0x824ff3ec;step();
+    if(cpu.r[3]!=122 || read_be(stack+80,4)!=168){cpu.fault=105;return;}
+    cpu.r[3]=0;cpu.r[10]=STACK+96;
+    store_be(stack+4096+84,STACK+300);store_be(stack+312,80);
+    cpu.handles[20].kind=4;
+    cpu.pc=0x824ff3ec;step();
+    if(cpu.r[3]!=997 || read_be(stack+300,4) || !cpu.handles[20].count ||
+       read_be(stack+96,4)!=4 || read_be(stack+100,4)!=STACK+104 ||
+       read_be(stack+240,4)!=0x10040003 || stack[248]!=1 ||
+       read_be(stack+256,4)!=3){cpu.fault=106;return;}
     cpu.pc=0x824fe9cc;cpu.r[3]=1;step();
     unsigned handle=cpu.r[3];
+    cpu.handles[21].kind=HANDLE_FILE;cpu.handles[21].limit=1;cpu.handles[21].count=1;
     cpu.pc=0x824fe90c;cpu.r[3]=1;step();
+    if(cpu.handles[21].count!=1){cpu.fault=107;return;}
     for(unsigned i=0;i<3;i++){
         cpu.pc=0x824fe83c;cpu.r[3]=handle;cpu.r[4]=0;cpu.r[5]=STACK;cpu.r[6]=STACK+4;step();
         if(cpu.fault || cpu.r[3]!=(i<2) || read_be(stack,4)!=(i==0?10:i==1?9:0) || read_be(stack+4,4)!=(i==0)){

@@ -117,7 +117,7 @@ static int lookup(unsigned attrs){
     for(unsigned i=len;i<sizeof media.last;i++)media.last[i]=0;
     media.queries++;
     unsigned root=read_be(attr,4),id=root>>2;
-    if(!start && !(root&3) && id<512 && cpu.handles[id].kind==6){
+    if(!start && !(root&3) && id<512 && cpu.handles[id].kind==HANDLE_FILE){
         unsigned dir=cpu.handles[id].limit;
         if(!entries[dir].dir)return -1;
         unsigned n=0;
@@ -157,7 +157,7 @@ static int matches_name(const char *pattern,const char *name){
 static int directory_next(void){
     uint64_t *r=cpu.r;
     unsigned id=(uint32_t)r[3]>>2;
-    if(id>=512 || (r[3]&3) || cpu.handles[id].kind!=6 || r[4] || r[5])return 0;
+    if(id>=512 || (r[3]&3) || cpu.handles[id].kind!=HANDLE_FILE || r[4] || r[5])return 0;
     uint8_t *io=map(r[7],8),*restart=map(r[1]+84,4);
     if(!io || !restart)return 1;
     unsigned parent=cpu.handles[id].limit,*cursor=&cpu.handles[id].owner;
@@ -197,7 +197,7 @@ static int file_call(uint32_t pc){
     uint64_t *r=cpu.r;
     if(pc==0x824fedcc){
         unsigned id=(uint32_t)r[3]>>2,cls=r[7];
-        if(id>=512 || (r[3]&3) || cpu.handles[id].kind!=6 || (cls!=1 && cls!=3))return 0;
+        if(id>=512 || (r[3]&3) || cpu.handles[id].kind!=HANDLE_FILE || (cls!=1 && cls!=3))return 0;
         unsigned n=cls==1?17:24;
         uint8_t *io=map(r[4],8);
         if(!io)return 1;
@@ -222,7 +222,7 @@ static int file_call(uint32_t pc){
         uint32_t status=f<0?0xc0000034:id==512?0xc000009a:
             (r[4]&0x40000006u)?0xc0000022:0;
         if(!status){
-            cpu.handles[id].kind=6;cpu.handles[id].limit=f;
+            cpu.handles[id].kind=HANDLE_FILE;cpu.handles[id].limit=f;
             cpu.handles[id].count=1;cpu.handles[id].owner=0;
             filters[id][0]=0;
             media.opens++;
@@ -231,7 +231,7 @@ static int file_call(uint32_t pc){
         r[3]=status;
     }else if(pc==0x824fedfc || pc==0x824fedbc || pc==0x824fec3c){
         unsigned id=(uint32_t)r[3]/4;
-        if(id>=512 || (r[3]&3) || cpu.handles[id].kind!=6)return 0;
+        if(id>=512 || (r[3]&3) || cpu.handles[id].kind!=HANDLE_FILE)return 0;
         unsigned f=cpu.handles[id].limit,len=entries[f].size;
         uint32_t *pos=&cpu.handles[id].owner;
         unsigned reading=pc==0x824fedfc;

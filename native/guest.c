@@ -4,6 +4,7 @@
 #include <emulibc.h>
 #define BASE 0x82000000u
 #define STACK 0x70000000u
+enum { HANDLE_FILE=6, HANDLE_NOTIFY=7 };
 enum { THREADS=64, STACK_SIZE=0x100000 };
 static uint8_t image[0x1460000], stack[THREADS*STACK_SIZE];
 #define HEAP 0x10000000u
@@ -110,6 +111,45 @@ __attribute__((target("fma"))) static double fused(double x,double z,double y){
 #include "audio.h"
 #include "video.h"
 
+static unsigned profile_settings(uint64_t *r){
+    unsigned count=r[7],keys[32];
+    if(!count || count>32 || r[5] || r[6] || !r[8] || !r[9])return 87;
+    uint8_t *ids=map(r[8],4*count),*len=map(r[9],4);
+    if(!ids || !len)return 87;
+    unsigned bytes=8+40*count;
+    for(unsigned i=0;i<count;i++){
+        keys[i]=read_be(ids+4*i,4);
+        switch(keys[i]){
+        case 0x10040003:case 0x10040015:case 0x10040026:case 0x10040027:break;
+        default:return 87;
+        }
+    }
+    if(!r[10] || read_be(len,4)<bytes){store_be(len,bytes);return 122;}
+    if(r[4])return 1317;
+    uint8_t *out=map(r[10],bytes);
+    if(!out)return 87;
+    for(unsigned i=0;i<bytes;i++)out[i]=0;
+    store_be(out,count);store_be(out+4,r[10]+8);
+    for(unsigned i=0;i<count;i++){
+        uint8_t *item=out+8+i*40;
+        store_be(item,1);store_be(item+16,keys[i]);
+        item[24]=1; // Int32, profile source, local user index zero.
+        store_be(item+32,keys[i]==0x10040003?3:0);
+    }
+    return 0;
+}
+static int xam_complete(unsigned addr,unsigned result){
+    if(!addr || result==122){cpu.r[3]=result;return 1;}
+    uint8_t *op=map(addr,28);
+    if(!op || read_be(op+16,4))return 0;
+    unsigned event=read_be(op+12,4),id=event>>2;
+    if(event && ((event&3) || id>=512 || (cpu.handles[id].kind!=3 && cpu.handles[id].kind!=4)))return 0;
+    store_be(op,result);store_be(op+4,0);
+    store_be(op+24,result?0x80070000u|result:0);
+    if(event)cpu.handles[id].count=1;
+    cpu.r[3]=997;
+    return 1;
+}
 __attribute__((target("sse4.1"))) static void step(void){
     uint32_t pc=cpu.pc,next=pc+4;
     if(pc==0x7ffe0200 && audio.worker && audio.worker==cpu.active){audio_return();return;}
@@ -406,6 +446,13 @@ __attribute__((target("sse4.1"))) static void step(void){
         }
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
+    if(pc==0x824ff3ec){
+        uint8_t *ptr=map(r[1]+84,4);if(!ptr)return;
+        unsigned op=read_be(ptr,4),status=profile_settings(r);
+        if(cpu.fault)return;
+        if(!xam_complete(op,status))goto unsupported;
+        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
     // A fixed local-only P1 identity. No host account, network or wall clock.
     if(pc==0x824fe89c || pc==0x824fe86c || pc==0x824fe88c || pc==0x824fe8fc || pc==0x824fe8bc){
         unsigned user=r[3],error=0;
@@ -446,7 +493,7 @@ __attribute__((target("sse4.1"))) static void step(void){
         if(id==512)goto unsupported;
         // Notification listener. Keep pending system events per handle
         // so polling one listener cannot consume another listener's event.
-        cpu.handles[id].kind=6;cpu.handles[id].count=0;
+        cpu.handles[id].kind=HANDLE_NOTIFY;cpu.handles[id].count=0;
         cpu.handles[id].limit=(uint32_t)r[3];
         r[3]=id*4;
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
@@ -455,7 +502,7 @@ __attribute__((target("sse4.1"))) static void step(void){
         // Keep the offline player selected. Notify system listeners that
         // the local sign-in request completed and the dashboard closed.
         for(unsigned i=1;i<512;i++)
-            if(cpu.handles[i].kind==6 && (cpu.handles[i].limit&1))
+            if(cpu.handles[i].kind==HANDLE_NOTIFY && (cpu.handles[i].limit&1))
                 cpu.handles[i].count|=3;
         r[3]=0;cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
@@ -463,7 +510,7 @@ __attribute__((target("sse4.1"))) static void step(void){
         unsigned id=(uint32_t)r[3]>>2,filter=r[4],event=0;
         uint8_t *out=r[5]?map(r[5],4):0,*param=r[6]?map(r[6],4):0;
         if(cpu.fault)return;
-        if(out && !(r[3]&3) && id<512 && cpu.handles[id].kind==6){
+        if(out && !(r[3]&3) && id<512 && cpu.handles[id].kind==HANDLE_NOTIFY){
             uint32_t *bits=&cpu.handles[id].count;
             if((*bits&1) && (!filter || filter==10)){event=10;*bits&=~1u;}
             else if((*bits&2) && (!filter || filter==9)){event=9;*bits&=~2u;}
@@ -591,7 +638,7 @@ __attribute__((target("sse4.1"))) static void step(void){
             if(kind==1 && (!*count || cpu.handles[id].owner==cpu.active)){
                 cpu.handles[id].owner=cpu.active;(*count)++;
             }else if(kind==5 && cpu.threads[cpu.handles[id].limit].finished)status=0;
-            else if(kind==6 && *count)status=0; // Polling consumes notifications, waiting does not.
+            else if(kind==HANDLE_NOTIFY && *count)status=0; // Polling consumes notifications, waiting does not.
             else if(kind>=2 && kind<=4 && *count){if(kind!=4)--*count;}
             else{
                 if(!r[6]){

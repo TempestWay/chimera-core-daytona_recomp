@@ -142,7 +142,7 @@ try {
         & $run --new-project poll.chimeraProject "$dir/poll_test.chimeraCore" --file "xbla=$Package" --file "boot=$dir/boot.img" --movie movie.txt
         & $run --project poll.chimeraProject "$dir/poll_test.chimeraCore" --files $dir --files $files --frames 1 --dump CPU=poll.cpu
         $poll=[IO.File]::ReadAllBytes("$work/poll.cpu")
-        if($poll[4] -or [BitConverter]::ToUInt64($poll,16) -ne 4016){throw "Poll/notification test failed ($($poll[4]))"}
+        if($poll[4] -or [BitConverter]::ToUInt64($poll,16) -ne 4018){throw "Poll/notification test failed ($($poll[4]))"}
         'PASS display poll, pending interrupt, local P1 profile and offline notifications'
     }
     'PASS CPU, GPU, video, audio, media, state payload, P1 and CPU after seek'
