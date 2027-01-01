@@ -85,6 +85,17 @@ static void test(void){
     if(cpu.r[3] || read_be(stack+100,4)){cpu.fault=108;return;}
     cpu.pc=0x824fea8c;cpu.r[3]=1;cpu.r[4]=0;step();
     if(cpu.r[3]!=1167){cpu.fault=109;return;}
+    cpu.pc=0x824fe8ec;cpu.r[3]=0;cpu.r[4]=0;cpu.r[5]=0x20000;
+    cpu.r[6]=0x10000;cpu.r[7]=1;cpu.r[8]=STACK+300;
+    cpu.handles[20].count=0;store_be(stack+300,997);step();
+    if(cpu.r[3]!=997 || read_be(stack+300,4) || !cpu.handles[20].count ||
+       cpu.gamer_tile[2]!=0x20000 || cpu.gamer_tile[3]!=0x10000){cpu.fault=111;return;}
+    cpu.pc=0x824fea7c;cpu.r[3]=0;cpu.r[4]=0;cpu.r[7]=2;
+    cpu.r[8]=STACK+100;cpu.r[9]=STACK+104;step();
+    if(cpu.r[3] || read_be(stack+100,4)!=0x268){cpu.fault=112;return;}
+    cpu.pc=0x824feaac;cpu.r[3]=read_be(stack+104,4);
+    cpu.r[7]=STACK+100;cpu.r[8]=0;step();
+    if(cpu.r[3]!=259 || read_be(stack+100,4)){cpu.fault=113;return;}
     cpu.pc=0x824fe9cc;cpu.r[3]=1;step();
     unsigned handle=cpu.r[3];
     cpu.handles[21].kind=HANDLE_FILE;cpu.handles[21].limit=1;cpu.handles[21].count=1;

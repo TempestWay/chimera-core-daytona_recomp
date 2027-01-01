@@ -4,7 +4,7 @@
 #include <emulibc.h>
 #define BASE 0x82000000u
 #define STACK 0x70000000u
-enum { HANDLE_FILE=6, HANDLE_NOTIFY=7 };
+enum { HANDLE_FILE=6, HANDLE_NOTIFY=7, HANDLE_CONTENT_LIST=8 };
 enum { THREADS=64, STACK_SIZE=0x100000 };
 static uint8_t image[0x1460000], stack[THREADS*STACK_SIZE];
 #define HEAP 0x10000000u
@@ -40,6 +40,7 @@ static struct {
     struct {uint32_t offset,size,address;} blocks[256];
     struct {uint32_t routine,priority;} terminate[32];
     uint64_t ticks;
+    uint32_t gamer_tile[5];
     uint32_t context_count;
     struct {uint32_t id,value;} contexts[32];
     uint32_t offline_rng;
@@ -444,6 +445,43 @@ __attribute__((target("sse4.1"))) static void step(void){
                 r[3]=0;
             }
         }
+        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
+    if(pc==0x824fe8ec){ // XamWriteGamerTile
+        // Keep the offline tile selection in the same snapshot as the profile.
+        if(!r[3])for(unsigned i=0;i<5;i++)cpu.gamer_tile[i]=r[3+i];
+        if(!xam_complete(r[8],r[3]?1317:0))goto unsupported;
+        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
+    if(pc==0x824fea7c){ // XamContentCreateEnumerator
+        uint8_t *size=r[8]?map(r[8],4):0,*handle=map(r[9],4);
+        if(!handle || cpu.fault)return;
+        unsigned id=1;
+        while(id<512 && cpu.handles[id].kind)id++;
+        if(size)store_be(size,0);
+        store_be(handle,0);
+        if(r[4])r[3]=1167;
+        else if(!r[7] || r[7]>UINT32_MAX/0x134)r[3]=87;
+        else if(id==512)r[3]=8;
+        else{
+            if(size)store_be(size,0x134*r[7]);
+            cpu.handles[id].kind=HANDLE_CONTENT_LIST;
+            cpu.handles[id].count=0;
+            store_be(handle,id*4);
+            r[3]=0;
+        }
+        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
+    if(pc==0x824feaac){ // XamEnumerate — no mounted writable content.
+        unsigned id=(uint32_t)r[3]>>2;
+        if(id>=512 || (r[3]&3) || cpu.handles[id].kind!=HANDLE_CONTENT_LIST)goto unsupported;
+        if(r[7]){uint8_t *count=map(r[7],4);if(!count)return;store_be(count,0);}
+        if(!xam_complete(r[8],259))goto unsupported;
+        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
+    if(pc==0x824fea2c){ // XamContentCreateEx
+        uint8_t *op=map(r[1]+84,4);if(!op)return;
+        if(!xam_complete(read_be(op,4),1167))goto unsupported;
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
     if(pc==0x824fea6c){ // XamContentGetLicenseMask
