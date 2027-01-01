@@ -446,6 +446,21 @@ __attribute__((target("sse4.1"))) static void step(void){
         }
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
+    if(pc==0x824fea6c){ // XamContentGetLicenseMask
+        // The local-only profile has no verified Xbox marketplace grants.
+        uint8_t *mask=map(r[3],4);if(!mask)return;
+        store_be(mask,0);
+        if(!xam_complete(r[4],0))goto unsupported;
+        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
+    if(pc==0x824fea8c || pc==0x824fea9c || pc==0x824fe98c){
+        // There is no writable Xbox content device mounted in miniBox.
+        // Device data is synchronous. A selector with no devices available
+        // completes as cancelled, leaving ownership of the dialog to the title.
+        unsigned op=pc==0x824fea8c?r[4]:pc==0x824fe98c?r[8]:0;
+        if(!xam_complete(op,pc==0x824fe98c?1223:1167))goto unsupported;
+        cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
     if(pc==0x824ff3ec){
         uint8_t *ptr=map(r[1]+84,4);if(!ptr)return;
         unsigned op=read_be(ptr,4),status=profile_settings(r);

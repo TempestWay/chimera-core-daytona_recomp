@@ -211,6 +211,7 @@ static uint32_t bc3(const uint8_t *block,unsigned i){
     else if(a0>a1)alpha=((8-ai)*a0+(ai-1)*a1)/7;
     else if(ai<6)alpha=((6-ai)*a0+(ai-1)*a1)/5;
     else alpha=ai==7?255:0;
+    if(!alpha)return 0;
     unsigned ci=block[12+i/4]>>(2*(i%4))&3;
     unsigned c0=block[8]|block[9]<<8,c1=block[10]|block[11]<<8;
     uint32_t result=alpha<<24;
@@ -302,6 +303,7 @@ static int sprite_strip(unsigned vertices){
                 unsigned alpha=((c>>24)*(tint>>24)+127)/255;
                 if(!alpha)continue;
                 uint32_t *p=edram+sample_index(r[0x2001]&2047,screen,i,j);
+                if(alpha==255 && tint==0xffffffffu){*p=c;continue;}
                 uint32_t out=alpha<<24;
                 for(unsigned k=0;k<3;k++){
                     unsigned f=(((c>>(k*8))&255)*((tint>>(16-k*8))&255)+127)/255;
@@ -313,6 +315,28 @@ static int sprite_strip(unsigned vertices){
         }
     }
     return 1;
+}
+// Four consecutive pixels at x divisible by four are contiguous in both
+// the 80-sample eDRAM tiles and the 32-pixel Xenos destination tiles.
+static void resolve_row(uint8_t *dst,unsigned base,unsigned pitch,unsigned y,
+                        unsigned begin,unsigned end,int swap){
+    typedef uint32_t FourPixels __attribute__((vector_size(16)));
+    const FourPixels rb={0xff00ff,0xff00ff,0xff00ff,0xff00ff};
+    for(unsigned x=begin;x<end;){
+        uint32_t *src=edram+sample_index(base,pitch,x,y);
+        uint8_t *p=dst+tiled32(x,y,pitch);
+        if(!(x&3) && end-x>=4){
+            FourPixels v;
+            __builtin_memcpy(&v,src,16);
+            if(swap)v=(v&~rb)|((v&rb)<<16)|((v&rb)>>16);
+            __builtin_memcpy(p,&v,16);
+            x+=4;
+        }else{
+            uint32_t c=*src;
+            p[0]=swap?c>>16:c;p[1]=c>>8;p[2]=swap?c:c>>16;p[3]=c>>24;
+            x++;
+        }
+    }
 }
 static int resolve_color(void){
     const uint32_t *r=video.reg;
@@ -344,19 +368,20 @@ static int resolve_color(void){
         y0+=offset;y1+=offset;
     }
     cpu.ticks+=(uint64_t)(x1-x0)*(y1-y0)*(tiled_pass?4:1);
+    if(!tiled_pass){
+        for(unsigned y=y0;y<y1;y++)resolve_row(dst,base,width,y,x0,x1,info>>24);
+        return 1;
+    }
     for(unsigned y=y0;y<y1;y++)for(unsigned x=x0;x<x1;x++){
-        uint32_t c=edram[sample_index(base,width,x,y)];
-        if(tiled_pass){
-            uint32_t sum[4]={0};
-            for(unsigned k=0;k<4;k++){
-                unsigned index=sample_index(base,width*2,2*x+(k&1),2*y+(k>>1));
-                for(unsigned j=0;j<4;j++)sum[j]+=(edram[index]>>(8*j))&255;
-                if(control&256)edram[index]=r[0x231e];
-                if(control&512)edram[sample_index(r[0x2002]&2047,width*2,2*x+(k&1),2*y+(k>>1))]=r[0x231d];
-            }
-            c=0;
-            for(unsigned j=0;j<4;j++)c|=((sum[j]+2)/4)<<(8*j);
+        uint32_t sum[4]={0};
+        for(unsigned k=0;k<4;k++){
+            unsigned index=sample_index(base,width*2,2*x+(k&1),2*y+(k>>1));
+            for(unsigned j=0;j<4;j++)sum[j]+=(edram[index]>>(8*j))&255;
+            if(control&256)edram[index]=r[0x231e];
+            if(control&512)edram[sample_index(r[0x2002]&2047,width*2,2*x+(k&1),2*y+(k>>1))]=r[0x231d];
         }
+        uint32_t c=0;
+        for(unsigned j=0;j<4;j++)c|=((sum[j]+2)/4)<<(8*j);
         uint8_t *p=dst+tiled32(x,y,pitch);
         p[0]=(info>>24)?c>>16:c;p[1]=c>>8;p[2]=(info>>24)?c:c>>16;p[3]=c>>24;
     }

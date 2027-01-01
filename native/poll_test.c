@@ -7,7 +7,28 @@
 static void simulate(unsigned cycles){
     for(unsigned i=0;i<cycles;i++){cpu.ticks++;cpu.slice++;step();}
 }
+static int test_resolve(void){
+    // Cover clipped rows and both channel orders across 32- and 80-pixel
+    // tile boundaries. Compare every lane against the scalar calculation.
+    const unsigned width=1920;
+    for(unsigned y=0;y<34;y++){
+        for(unsigned x=0;x<width;x++)edram[sample_index(0,width,x,y)]=(x+width*y)*0x1234567u;
+        for(unsigned swap=0;swap<2;swap++){
+            unsigned first=y%4,end=width-(y%3);
+            resolve_row(physical,0,width,y,first,end,swap);
+            for(unsigned x=0;x<width;x++){
+                uint32_t c=edram[sample_index(0,width,x,y)];
+                if(x<first || x>=end)c=0;
+                uint8_t *p=physical+tiled32(x,y,width);
+                if(p[0]!=(uint8_t)(swap?c>>16:c) || p[1]!=(uint8_t)(c>>8) ||
+                   p[2]!=(uint8_t)(swap?c:c>>16) || p[3]!=(uint8_t)(c>>24))return 0;
+            }
+        }
+    }
+    return 1;
+}
 static void test(void){
+    if(!test_resolve()){cpu.fault=110;return;}
     cpu.pc=0x82130d90;cpu.msr|=0x8000;cpu.r[30]=BASE+0x55815c;
     cpu.r[1]=STACK+4096;cpu.physical_used=0x5000;
     store_be(image+0x55815c,0xa1000000);
@@ -58,6 +79,12 @@ static void test(void){
        read_be(stack+96,4)!=4 || read_be(stack+100,4)!=STACK+104 ||
        read_be(stack+240,4)!=0x10040003 || stack[248]!=1 ||
        read_be(stack+256,4)!=3){cpu.fault=106;return;}
+    // A profile without verified entitlements must return a zero mask.
+    store_be(stack+100,0xffffffffu);
+    cpu.pc=0x824fea6c;cpu.r[3]=STACK+100;cpu.r[4]=0;step();
+    if(cpu.r[3] || read_be(stack+100,4)){cpu.fault=108;return;}
+    cpu.pc=0x824fea8c;cpu.r[3]=1;cpu.r[4]=0;step();
+    if(cpu.r[3]!=1167){cpu.fault=109;return;}
     cpu.pc=0x824fe9cc;cpu.r[3]=1;step();
     unsigned handle=cpu.r[3];
     cpu.handles[21].kind=HANDLE_FILE;cpu.handles[21].limit=1;cpu.handles[21].count=1;
