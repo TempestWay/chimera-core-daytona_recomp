@@ -1,4 +1,6 @@
-param([ValidateRange(0,1048576)][int]$Steps=0,[switch]$Probe,[switch]$Interactive)
+param([ValidateRange(0,1048576)][int]$Steps=0,[switch]$Probe,[switch]$Interactive,[switch]$PollTest)
+if($PollTest -and ($Steps -or $Probe -or $Interactive)){throw 'PollTest needs a separate test build'}
+$source=if($PollTest){'poll_test.c'}else{'guest.c'}
 if($Interactive -and ($Probe -or $Steps)){throw 'Interactive builds require the frame clock'}
 $coreName=if($Interactive){'daytona_recomp'}else{'daytona_cpu_test'}
 $displayName=if($Interactive){'Daytona USA XBLA (native, experimental)'}else{'Daytona PPC instruction test'}
@@ -9,7 +11,7 @@ $llvm="C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\L
 $dir=New-Item -ItemType Directory -Force "$PSScriptRoot/../build/native"
 Push-Location $dir
 try {
-    & "$llvm/clang.exe" --target=x86_64-linux-musl -ffreestanding "-DSTEPS=$Steps" -fno-pic -fno-stack-protector -mcmodel=large -mno-red-zone -O2 -fvisibility=hidden "-I$kit/extern/emulibc" "-I$kit/extern/jsmn" -c "$PSScriptRoot/guest.c" -o guest.o
+    & "$llvm/clang.exe" --target=x86_64-linux-musl -ffreestanding "-DSTEPS=$Steps" -fno-pic -fno-stack-protector -mcmodel=large -mno-red-zone -O2 -fvisibility=hidden "-I$kit/extern/emulibc" "-I$kit/extern/jsmn" -c "$PSScriptRoot/$source" -o guest.o
     & "$llvm/ld.lld.exe" -static --no-relax -T "$PSScriptRoot/mini.ld" guest.o -o core.wbx
     $buttons='Up Down Left Right A B X Y LB RB Start Back LT RT'.Split(' ')
     @{
@@ -29,7 +31,7 @@ try {
     )}|ConvertTo-Json -Depth 8|Set-Content file_slots.json
     @{texts=@{pkg='Daytona USA World';img='CPU image';live='Original LIVE package 58410B1D';local='Local boot.img from the same XEX'}}|ConvertTo-Json|Set-Content en.json
     Get-Content "$kit/extern/jsmn/LICENSE"|Set-Content LICENSES.md
-    $name=if($Probe){'probe.chimeraCore'}else{"$coreName.chimeraCore"}
+    $name=if($Probe){'probe.chimeraCore'}elseif($PollTest){'poll_test.chimeraCore'}else{"$coreName.chimeraCore"}
     if(Test-Path $name){Remove-Item -LiteralPath $name}
     $zip=[IO.Compression.ZipFile]::Open("$dir/$name",'Create')
     try {[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,"$dir/en.json","languages/en.json")

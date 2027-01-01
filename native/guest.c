@@ -396,11 +396,35 @@ __attribute__((target("sse4.1"))) static void step(void){
         unsigned id=1;
         while(id<512 && cpu.handles[id].kind)id++;
         if(id==512)goto unsupported;
-        cpu.handles[id].kind=4;cpu.handles[id].count=0;
+        // Notification listener. Keep pending system events per handle
+        // so polling one listener cannot consume another listener's event.
+        cpu.handles[id].kind=6;cpu.handles[id].count=0;
+        cpu.handles[id].limit=(uint32_t)r[3];
         r[3]=id*4;
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
-    if(pc==0x824fe83c || pc==0x824fe84c){ // Offline, no dashboard notifications.
+    if(pc==0x824fe90c){
+        // The offline guest stays signed out. Notify system listeners that
+        // the local sign-in request completed and the dashboard closed.
+        for(unsigned i=1;i<512;i++)
+            if(cpu.handles[i].kind==6 && (cpu.handles[i].limit&1))
+                cpu.handles[i].count|=3;
+        r[3]=0;cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
+    if(pc==0x824fe83c){
+        unsigned id=(uint32_t)r[3]>>2,filter=r[4],event=0;
+        uint8_t *out=r[5]?map(r[5],4):0,*param=r[6]?map(r[6],4):0;
+        if(cpu.fault)return;
+        if(out && !(r[3]&3) && id<512 && cpu.handles[id].kind==6){
+            uint32_t *bits=&cpu.handles[id].count;
+            if((*bits&1) && (!filter || filter==10)){event=10;*bits&=~1u;}
+            else if((*bits&2) && (!filter || filter==9)){event=9;*bits&=~2u;}
+        }
+        if(out)store_be(out,event);
+        if(param)store_be(param,event==10);
+        r[3]=!!event;cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
+    if(pc==0x824fe84c){
         r[3]=0;cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
     if(pc==0x824fe8cc){ // No dashboard version advertised by this kernel.
@@ -519,6 +543,7 @@ __attribute__((target("sse4.1"))) static void step(void){
             if(kind==1 && (!*count || cpu.handles[id].owner==cpu.active)){
                 cpu.handles[id].owner=cpu.active;(*count)++;
             }else if(kind==5 && cpu.threads[cpu.handles[id].limit].finished)status=0;
+            else if(kind==6 && *count)status=0; // Polling consumes notifications, waiting does not.
             else if(kind>=2 && kind<=4 && *count){if(kind!=4)--*count;}
             else{
                 if(!r[6]){
@@ -1257,6 +1282,39 @@ static void latch_pad(void){
 #if STEPS == 0
 static uint64_t frame_deadline;
 static unsigned frame_phase;
+// Guard both code ranges against a mismatched image or guest writes.
+static uint32_t poll_signature(unsigned start,unsigned bytes){
+    uint32_t h=2166136261u;
+    for(unsigned i=0;i<bytes;i++)h=(h^image[start+i])*16777619u;
+    return h;
+}
+// The display queue poll consists of six caller instructions and nine
+// in the leaf. Coalesce only complete iterations at the back edge when
+// all the reads and writes are already at a fixed point. No events, other
+// threads or frame boundaries may be crossed by the skipped instructions.
+static void idle_display_poll(void){
+    if(cpu.slice>=4081 || video.irq_active || video.irq_mask || cpu.fault ||
+       cpu.has_reservation || cpu.lr!=0x82130d9c || !(cpu.msr&0x8000))return;
+    uint64_t until=video.next_vblank<frame_deadline?video.next_vblank:frame_deadline;
+    if(until<=cpu.ticks+15)return;
+    unsigned budget=4095-cpu.slice;
+    if(until-cpu.ticks<=budget)budget=(unsigned)(until-cpu.ticks-1);
+    unsigned skip=budget/15*15;
+    if(!skip)return;
+    if(poll_signature(0x130d90,24)!=0x070e27c4u || poll_signature(0x2337c0,36)!=0xd491cc06u)return;
+    uint64_t *r=cpu.r;
+    uint32_t obj=r[3],sp=r[4],global=r[30];
+    if(global-BASE>sizeof image-4 || read_be(image+(global-BASE),4)!=obj ||
+       r[3]!=obj || obj<0xa0000000 || obj>=0xc0000000 ||
+       r[4]!=r[1]+112 || sp-STACK>sizeof stack-12)return;
+    uint8_t *counters=gpu_ptr((obj&0x1fffffff)+0x41c8,12);
+    uint8_t *result=stack+(sp-STACK);
+    if(!counters || read_be(result,4)!=0)return;
+    uint32_t a=read_be(counters,4),b=read_be(counters+8,4);
+    if(a==b || r[10]!=a || r[11]!=(uint32_t)(a-b) ||
+       read_be(result+4,4)!=a || read_be(result+8,4)!=r[11])return;
+    cpu.retired+=skip;cpu.slice+=skip;cpu.ticks+=skip;
+}
 #endif
 ECL_EXPORT void FrameAdvance(uint64_t frame){
     (void)frame;
@@ -1275,6 +1333,9 @@ ECL_EXPORT void FrameAdvance(uint64_t frame){
         cpu.ticks++;
         gpu_interrupt();
         step();
+#if STEPS == 0 && !defined(REFERENCE_POLL)
+        if(cpu.pc==0x82130d90 && cpu.opcode==0x409affec)idle_display_poll();
+#endif
     }
     audio_frame();
 }

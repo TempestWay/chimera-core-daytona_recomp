@@ -124,5 +124,13 @@ try {
     }
     if(![BitConverter]::ToUInt32($audio,4)){throw 'Audio callback'}
     $results|ConvertTo-Json|Set-Content hashes.json
+    if(!$InstructionBatches){
+        & "$PSScriptRoot/build.ps1" -PollTest
+        & $run --new-project poll.chimeraProject "$dir/poll_test.chimeraCore" --file "xbla=$Package" --file "boot=$dir/boot.img" --movie neutral.txt
+        & $run --project poll.chimeraProject "$dir/poll_test.chimeraCore" --files $dir --files $files --frames 1 --dump CPU=poll.cpu
+        $poll=[IO.File]::ReadAllBytes("$work/poll.cpu")
+        if($poll[4] -or [BitConverter]::ToUInt64($poll,16) -ne 4010){throw "Poll/notification test failed ($($poll[4]))"}
+        'PASS display poll, pending interrupt and offline notifications'
+    }
     'PASS CPU, GPU, video, audio, media, state payload, P1 and CPU after seek'
 } finally {Pop-Location}
