@@ -1,5 +1,5 @@
 param([ValidateRange(0,1048576)][int]$Steps=0,[switch]$Probe,[switch]$Interactive,[switch]$PollTest,
-    [switch]$Vulkan,[string]$Python="python",[string]$Dxc="dxc")
+    [switch]$Vulkan,[switch]$CollectProfile,[string]$Profile,[ValidateRange(1,8192)][int]$Sites=2400,[string]$Python="python",[string]$Dxc="dxc")
 if($Vulkan -and !$Interactive){throw 'Use -Interactive with -Vulkan'}
 if($PollTest -and ($Steps -or $Probe -or $Interactive)){throw 'PollTest needs a separate test build'}
 $source=if($PollTest){'poll_test.c'}else{'guest.c'}
@@ -11,6 +11,10 @@ $PSNativeCommandUseErrorActionPreference=$true
 $kit=(Resolve-Path "$PSScriptRoot/../../lp-kit").Path
 $llvm="C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm\x64\bin"
 $dir=New-Item -ItemType Directory -Force "$PSScriptRoot/../build/native"
+if($Profile){
+    if($CollectProfile -or !$Interactive){throw 'Use -Profile with -Interactive and without -CollectProfile'}
+    $Profile=(Resolve-Path -LiteralPath $Profile).Path
+}
 Push-Location $dir
 try {
     $extra=@()
@@ -26,6 +30,12 @@ try {
         $extra=@('-DDAYTONA_VULKAN',"-I$kit/source/vk","-I$kit/extern/vulkan-headers/include","-I$gen","-I$PSScriptRoot/vk_libc")
         $settings=@(@{name='renderer';display='renderer';type='enum';options=@('vulkan-hw','software');default='vulkan-hw';description='rendererInfo'})
         $displayName='Daytona USA XBLA (native, Vulkan test)'
+    }
+    if($CollectProfile){$extra+='-DDAYTONA_PROFILE'}
+    if($Profile){
+        & $Python "$PSScriptRoot/blocks.py" boot.img $Profile $Sites blocks.h
+        if($LASTEXITCODE){throw 'Block generation failed'}
+        $extra+=@('-DDAYTONA_BLOCKS',"-I$dir")
     }
     & "$llvm/clang.exe" --target=x86_64-linux-musl -ffreestanding "-DSTEPS=$Steps" -fpie -fno-stack-protector -mcmodel=small -mno-red-zone -O2 -fvisibility=hidden "-I$kit/extern/emulibc" "-I$kit/extern/jsmn" @extra -c "$PSScriptRoot/$source" -o guest.o
     & "$llvm/ld.lld.exe" -static --no-relax -T "$PSScriptRoot/mini.ld" guest.o -o core.wbx

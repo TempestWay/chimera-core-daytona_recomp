@@ -169,17 +169,34 @@ static inline unsigned dispatch_budget(void){
     if(left>4095-cpu.slice)left=4095-cpu.slice;
     return (unsigned)left;
 }
+__attribute__((target("sse4.1"),always_inline)) static inline void execute_ppc(uint32_t pc,uint32_t w,unsigned *left);
+#ifdef DAYTONA_PROFILE
+static uint32_t freq[0x180000];
+#define PROFILE_DOMAIN(value) if(i==12)return value;
+#else
+#define PROFILE_DOMAIN(value)
+#endif
+#ifdef DAYTONA_BLOCKS
+#include "blocks.h"
+#endif
 __attribute__((target("sse4.1"))) static void run_instructions(int batch){
     unsigned budget=batch?dispatch_budget():0;
 again:;
-    uint32_t pc=cpu.pc,next=pc+4;
+#ifdef DAYTONA_BLOCKS
+    if(batch && cpu.pc-BASE<0x500000 && !(cpu.pc&3) &&
+       (activeblocks[(cpu.pc-BASE)>>5]&(1u<<((cpu.pc>>2)&7))) && hot(&budget))
+        goto retired;
+#endif
+    uint32_t pc=cpu.pc;
     if(pc==0x7ffe0200 && audio.worker && audio.worker==cpu.active){audio_return();return;}
     if(pc==0x7ffe0100 && video.irq_active==cpu.active+1){finish_irq();return;}
     if(pc<0x82120000 || pc>=0x824ff72c || (pc&3)){cpu.fault=3;return;}
     uint32_t w=cpu.opcode=read_be(image+(pc-BASE),4);
-    unsigned op=w>>26,d=w>>21&31,a=w>>16&31,b=w>>11&31,xo=w>>1&1023;
-    uint64_t *r=cpu.r,ra=a?r[a]:0;
-    int64_t imm=(int16_t)w;
+#ifdef DAYTONA_PROFILE
+    uint32_t *count=&freq[(pc-BASE)/4];
+    if(*count!=0xffffffffu)(*count)++;
+#endif
+    uint64_t *r=cpu.r;
     // Only import stubs can call kernel services. Ordinary instructions
     // need no import dispatch, even for a guest spinning on a status word.
     if(pc<0x824fe82c)goto decode;
@@ -788,6 +805,26 @@ again:;
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
 decode:
+    execute_ppc(pc,w,&budget);
+#ifdef DAYTONA_BLOCKS
+retired:
+#endif
+    // Continue in the interpreter until the next observable event. The
+    // outer dispatcher owns the first tick, scheduling and all interrupts.
+    if(budget && !cpu.fault && cpu.pc!=0x82130d90){
+        budget--;
+        cpu.slice++;cpu.ticks++;
+        goto again;
+    }
+    return;
+unsupported:
+    cpu.fault=1;
+}
+__attribute__((target("sse4.1"),always_inline)) static inline void execute_ppc(uint32_t pc,uint32_t w,unsigned *left){
+    uint32_t next=pc+4;
+    unsigned op=w>>26,d=w>>21&31,a=w>>16&31,b=w>>11&31,xo=w>>1&1023;
+    uint64_t *r=cpu.r,ra=a?r[a]:0;
+    int64_t imm=(int16_t)w;
     switch(op){
     case 4:{
         uint8_t (*vr)[16]=cpu.threads[cpu.active].vr;
@@ -1196,7 +1233,7 @@ decode:
            video.callback && video.pending && cpu.ticks<video.next_vblank){
             uint64_t remaining=video.next_vblank-cpu.ticks;
             cpu.ticks+=remaining<32000?remaining:32000;
-            budget=0;
+            *left=0;
             break;
         }
         if((xo==0 || xo==32) && (d&1)){
@@ -1417,7 +1454,7 @@ decode:
         if(op==36 && addr==0x7fc86110u){video.irq_data=r[d];break;}
         if(op==36 && addr==0x7fc80714u){
             if(!gpu_submit(r[d])){cpu.address=video.ip;cpu.fault=8;return;}
-            budget=0;
+            *left=0;
             break;
         }
         uint8_t *p=map(addr,n);
@@ -1433,13 +1470,6 @@ decode:
     default:unsupported:cpu.fault=1;return;
     }
     cpu.pc=next;cpu.retired++;
-    // Continue in the interpreter until the next observable event. The
-    // outer dispatcher owns the first tick, scheduling and all interrupts.
-    if(budget && !cpu.fault && next!=0x82130d90){
-        budget--;
-        cpu.slice++;cpu.ticks++;
-        goto again;
-    }
 }
 static void step(void){run_instructions(0);}
 
@@ -1587,8 +1617,14 @@ ECL_EXPORT int GetVideoWidth(void){return WIDTH;}
 ECL_EXPORT int GetVideoHeight(void){return HEIGHT;}
 ECL_EXPORT int16_t *GetAudio(void){return &audio.out[0][0];}
 ECL_EXPORT int GetAudioSampleCount(void){return 800;}
-ECL_EXPORT int GetMemoryDomainCount(void){return 12;}
-ECL_EXPORT const char *GetMemoryDomainName(int i){return i==0?"CPU":i==1?"RAM":i==2?"Stack":i==3?"Kernel":i==4?"Heap":i==5?"Physical":i==6?"Pad":i==7?"Scheduler":i==8?"GPU":i==9?"Ring":i==10?"Media":i==11?"Audio":0;}
-ECL_EXPORT uint8_t *GetMemoryDomainPtr(int i){return i==0?(uint8_t*)&cpu:i==1?image:i==2?stack:i==3?kernel:i==4?heap:i==5?physical:i==6?cpu.pad:i==7?(uint8_t*)&cpu.active:i==8?(uint8_t*)&video:i==9?physical+(video.ring>=PHYS && video.ring-PHYS<=sizeof physical-32768?video.ring-PHYS:0):i==10?(uint8_t*)&media:i==11?(uint8_t*)&audio:0;}
-ECL_EXPORT int64_t GetMemoryDomainSize(int i){return i==0?sizeof cpu:i==1?sizeof image:i==2?sizeof stack:i==3?sizeof kernel:i==4?sizeof heap:i==5?sizeof physical:i==6?sizeof cpu.pad:i==7?16:i==8?sizeof video:i==9?32768:i==10?sizeof media:i==11?sizeof audio:0;}
+ECL_EXPORT int GetMemoryDomainCount(void){
+#ifdef DAYTONA_PROFILE
+    return 13;
+#else
+    return 12;
+#endif
+}
+ECL_EXPORT const char *GetMemoryDomainName(int i){PROFILE_DOMAIN("Freq")return i==0?"CPU":i==1?"RAM":i==2?"Stack":i==3?"Kernel":i==4?"Heap":i==5?"Physical":i==6?"Pad":i==7?"Scheduler":i==8?"GPU":i==9?"Ring":i==10?"Media":i==11?"Audio":0;}
+ECL_EXPORT uint8_t *GetMemoryDomainPtr(int i){PROFILE_DOMAIN((uint8_t*)freq)return i==0?(uint8_t*)&cpu:i==1?image:i==2?stack:i==3?kernel:i==4?heap:i==5?physical:i==6?cpu.pad:i==7?(uint8_t*)&cpu.active:i==8?(uint8_t*)&video:i==9?physical+(video.ring>=PHYS && video.ring-PHYS<=sizeof physical-32768?video.ring-PHYS:0):i==10?(uint8_t*)&media:i==11?(uint8_t*)&audio:0;}
+ECL_EXPORT int64_t GetMemoryDomainSize(int i){PROFILE_DOMAIN(sizeof freq)return i==0?sizeof cpu:i==1?sizeof image:i==2?sizeof stack:i==3?sizeof kernel:i==4?sizeof heap:i==5?sizeof physical:i==6?sizeof cpu.pad:i==7?16:i==8?sizeof video:i==9?32768:i==10?sizeof media:i==11?sizeof audio:0;}
 ECL_EXPORT int GetMemoryDomainWritable(int i){return 0;}

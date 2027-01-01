@@ -94,3 +94,20 @@ No TAStudio com a correção de profundidade, o Branch 1 foi criado na Beginner 
 
 O caminho de fundo BC3 para retângulos alinhados aos eixos calcula as coordenadas horizontais uma vez por retângulo e reutiliza a paleta de blocos opacos na linha. No teste alternado de 70 quadros, a média passou de 27,11 s para 21,49 s. Na reprodução da volta, as 60 capturas finais coincidiram com as anteriores à otimização. Os 176 avanços após a restauração levaram 56,06 s incluindo as capturas. O estado completo coincidiu dentro da mesma compilação. Os tempos são locais e variam com a carga do sistema.
 A cobertura dos retângulos do cenário agora usa as bordas originais em coordenadas de tela. Na demonstração Expert, a comparação Vulkan do quinto quadro de um trecho isolado encontrou 985 pixels alterados, todos na linha 44 ou na coluna 752 da imagem de 960 × 540. As duas linhas escuras desapareceram. CPU, GPU e áudio coincidiram com os registros anteriores. Ao restaurar o segundo quadro e avançar três, a imagem e os 42.573.202 bytes do estado descompactado coincidiram com a execução contínua do trecho.
+
+### Otimização opcional da CPU por perfil local
+
+Use o mesmo boot.img e o mesmo pacote em todas as etapas. O script de coleta compila o core de diagnóstico e usa o chimera-run de 12/12. O exemplo considera um arquivo de entradas em texto, com uma linha por quadro, e as ferramentas Python e DXC no PATH.
+
+```powershell
+./native/profile.ps1 -Package $package -Movie $movie -Skip 3001 -Frames 24
+# Substitua $profile pelo caminho de race.bin impresso na etapa anterior.
+./native/build.ps1 -Interactive -Vulkan -Profile $profile -Sites 2400
+./native/race-test.ps1 -Package $package -Boot build/native/boot.img -Movie $movie -Core build/native/daytona_recomp.chimeraCore -Vulkan
+```
+
+A coleta salva um estado no início do trecho e calcula a diferença entre os contadores de execução antes e depois dele. Escolha um intervalo representativo do seu Movie. Cada compilação exige seu próprio projeto e seus próprios estados. Preserve o core usado na gravação. Mantenha o Greenzone desligado.
+
+O gerador agrupa instruções consecutivas e usa o mesmo código de execução do interpretador. A CPU verifica a instrução em memória antes de cada operação e volta ao interpretador se ela mudar ou faltar tempo antes de um evento. O uso de perfil é opcional. Sem o parâmetro `-Profile`, a compilação dispensa o arquivo de contadores. O cabeçalho gerado e o binário especializado contêm constantes do executável local. Mantenha esses arquivos em build/native e não os distribua.
+
+Com o perfil local de corrida, 396 blocos cobriram 68,95% das instruções contadas. No teste alternado de 70 avanços a média passou de 21,60 para 18,03 segundos. Na versão anterior à correção das bordas, a volta de 4.676 quadros terminou com os mesmos dados de CPU, GPU, P1 e áudio da versão sem especialização. A restauração após 4.500 avanços reproduziu as últimas 60 imagens e os 363.437.674 bytes do estado final. O trecho de 176 quadros levou 41,62 segundos com abertura, capturas e gravação. O ganho depende do perfil e da carga da máquina.
