@@ -14,6 +14,8 @@ static struct {
     uint64_t next_vblank;
     Thread interrupted;
     uint8_t irq_mask,saved_cpu,padding[2];
+    // Keep the last eight multisample resolves in the read-only GPU domain.
+    uint32_t resolve_count,resolve_info[8][6];
     uint32_t swaps,front,colors;
 } video;
 static int video_call(uint32_t pc){
@@ -223,6 +225,8 @@ static uint32_t bc3(const uint8_t *block,unsigned i){
     }
     return result;
 }
+// Translate scissor edges into the same eDRAM tile as the vertices.
+static int clip_edge(int edge,int offset){return edge+offset>0?edge+offset:0;}
 // Orthographic triangle strips with separate position, color and UV streams.
 static int sprite_strip(unsigned vertices){
     if(vertices<4 || (vertices-4)%6)return 0;
@@ -234,13 +238,16 @@ static int sprite_strip(unsigned vertices){
     unsigned sx=msaa==2?2:1,sy=msaa?2:1;
     int ox=msaa?((int32_t)(r[0x2080]<<17)>>17):0;
     int oy=msaa?((int32_t)(r[0x2080]<<1)>>17):0;
+    int bgra=(tex[1]&255)==6 && (tex[3]&4095)==0xc14;
+    int compressed=(tex[1]&255)==20 && (tex[3]&4095)==0xd10;
     if(video.length[0]!=39 || video.length[1]!=15 ||
-       (tex[1]&255)!=20 || (tex[3]&4095)!=0xd10 || !screen || w>pitch ||
+       (!bgra && !compressed) || !screen || w>pitch ||
        msaa>2 || r[0x2201]!=0x1000706 || (r[0x2200]&3) ||
        (r[0x2104]&15)!=15 || screen>1920)return 0;
     unsigned blocks=tiled?((pitch+127)/128)*32:pitch/4;
     unsigned rows=tiled?((h+127)/128)*32:(h+3)/4;
-    uint8_t *src=gpu_ptr(tex[1]&~4095u,blocks*rows*16);
+    unsigned bytes=bgra?pitch*(tiled?((h+31)&~31u):h)*4:blocks*rows*16;
+    uint8_t *src=gpu_ptr(tex[1]&~4095u,bytes);
     unsigned ps=(video.shader[0][11]&255)*4,cs=(video.shader[0][14]&255)*4;
     unsigned ts=(video.shader[0][17]&255)*4;
     uint8_t *pos=gpu_ptr(r[0x48be]&~3u,(vertices-1)*ps+12),*color=gpu_ptr(r[0x48b8]&~3u,(vertices-1)*cs+4);
@@ -271,7 +278,7 @@ static int sprite_strip(unsigned vertices){
            !(__builtin_fabsf(x[3]-x[1]-ax)<0.01f &&
              __builtin_fabsf(y[3]-y[1]-ay)<0.01f))return 0;
         if(det==0)continue;
-        unsigned bottom=(r[0x2082]>>16)&16383;
+        unsigned bottom=clip_edge((r[0x2082]>>16)&16383,oy);
         if(bottom>1080)return 0;
         if(!(tint>>24))continue;
         float xmin=x[0],xmax=x[0],ymin=y[0],ymax=y[0];
@@ -286,8 +293,8 @@ static int sprite_strip(unsigned vertices){
         unsigned right=xmax>=screen?screen:xmax<=0?0:(unsigned)xmax+1;
         unsigned end=ymax>=bottom?bottom:ymax<=0?0:(unsigned)ymax+1;
         if(msaa){
-            unsigned clipx=r[0x2081]&16383,clipy=(r[0x2081]>>16)&16383;
-            unsigned maxx=r[0x2082]&16383;
+            unsigned clipx=clip_edge(r[0x2081]&16383,ox),clipy=clip_edge((r[0x2081]>>16)&16383,oy);
+            unsigned maxx=clip_edge(r[0x2082]&16383,ox);
             if(left<clipx)left=clipx;
             if(top<clipy)top=clipy;
             if(right>maxx)right=maxx;
@@ -312,7 +319,11 @@ static int sprite_strip(unsigned vertices){
                     off=tile*16384+(lane/16)*4096+(by&16)*128+((lane&14)<<7)
                         +bank*64+(lane&1)*32+(by&1)*16;
                 }
-                uint32_t c=bc3(src+off,4*(ty&3)+(tx&3));
+                uint32_t c;
+                if(bgra){
+                    uint8_t *p=src+(tiled?tiled32(tx,ty,pitch):4*(ty*pitch+tx));
+                    c=p[2]|(p[1]<<8)|(p[0]<<16)|((uint32_t)p[3]<<24);
+                }else c=bc3(src+off,4*(ty&3)+(tx&3));
                 unsigned alpha=((c>>24)*(tint>>24)+127)/255;
                 if(!alpha)continue;
                 // Shade once per pixel and blend against each covered sample.
@@ -381,6 +392,9 @@ static int resolve_color(void){
     if(tiled_pass){
         int offset=(int32_t)(r[0x2080]<<1)>>17;
         if((r[0x2080]&0x7fff) || (int)y0+offset<0 || (int)y1+offset>(int)height)return 0;
+        uint32_t *log=video.resolve_info[video.resolve_count++&7];
+        log[0]=r[0x2319];log[1]=y0;log[2]=y1;log[3]=offset;
+        log[4]=r[0x2081];log[5]=r[0x2082];
         y0+=offset;y1+=offset;
     }
     cpu.ticks+=(uint64_t)(x1-x0)*(y1-y0)*(tiled_pass?4:1);
@@ -563,10 +577,11 @@ static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budg
                 for(unsigned i=1;i<n;i++)if(!gpu_store(a[0]+4*(i-1),WORD(cursor+i)))return 0;
                 break;
             case 0x5a:{
-                // Conservative bounds of the active scissor, in 8-pixel units.
+                // Bound the whole viewport in 8-pixel units. The scissor only
+                // describes one eDRAM pass and would cull subsequent bins.
                 if(n!=2 || (a[1]&3)!=1)return 0;
                 uint8_t *dst=gpu_ptr(a[1]&~3u,12);if(!dst)return 0;
-                unsigned lo=video.reg[0x2081],hi=video.reg[0x2082];
+                unsigned lo=0,hi=(1080u<<16)|1920;
                 for(unsigned k=0;k<2;k++){
                     unsigned first=(lo>>(16*k))&16383,last=(hi>>(16*k))&16383;
                     store_be(dst+4*k,((first/8)<<16)|((last+7)/8));

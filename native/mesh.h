@@ -109,6 +109,9 @@ static int mesh_quads(unsigned count){
     uint8_t *p=gpu_ptr(address+first*36,count*36);
     if(!m.texels || !m.palette || !p)return 0;
     int ox=(int32_t)(r[0x2080]<<17)>>17,oy=(int32_t)(r[0x2080]<<1)>>17;
+    m.left=clip_edge(m.left,ox);m.right=clip_edge(m.right,ox);
+    m.top=clip_edge(m.top,oy);m.bottom=clip_edge(m.bottom,oy);
+    if(m.right>(int)m.surf || m.bottom>1080)return 0;
     for(unsigned f=0;f<count;f+=4){
         MeshVertex in[4],out[8];
         for(unsigned i=0;i<4;i++,p+=36){

@@ -769,6 +769,26 @@ __attribute__((target("sse4.1"))) static void step(void){
         uint8_t (*vr)[16]=cpu.threads[cpu.active].vr;
         unsigned vd=d+((w&12)<<3),fn=w&0x7f3;
         unsigned vx=w&2047;
+        if(vx==0x24c){ // vsplth
+            unsigned p=2*(a&7);
+            uint8_t hi=vr[b][p],lo=vr[b][p+1];
+            for(unsigned i=0;i<16;i+=2){vr[d][i]=hi;vr[d][i+1]=lo;}
+            break;
+        }
+        if(vx==10 || vx==74){ // vaddfp / vsubfp
+            for(unsigned i=0;i<16;i+=4){
+                union {uint32_t u;float f;} x,y,t;
+                x.u=read_be(vr[a]+i,4);y.u=read_be(vr[b]+i,4);
+                t.f=(vx&64)?x.f-y.f:x.f+y.f;
+                store_be(vr[d]+i,t.u);
+            }
+            break;
+        }
+        if(vx==0x080){ // vadduwm
+            for(unsigned i=0;i<16;i+=4)
+                store_be(vr[d]+i,(uint32_t)read_be(vr[a]+i,4)+(uint32_t)read_be(vr[b]+i,4));
+            break;
+        }
         if(vx==0x30c || vx==0x20c){
             uint8_t v=vx==0x30c?(a^16)-16:vr[b][a&15];
             for(unsigned i=0;i<16;i++)vr[d][i]=v;
@@ -860,6 +880,22 @@ __attribute__((target("sse4.1"))) static void step(void){
         unsigned vd=d+((w&12)<<3),vb=b+((w&3)<<5);
         unsigned fn=(w>>4)&127;
         uint32_t value;
+        if((w&0x630)==0x210){ // vpermwi128
+            unsigned perm=a|((w>>1)&224);
+            uint32_t tmp[4];
+            for(unsigned i=0;i<4;i++)
+                tmp[i]=read_be(vr[vb]+4*((perm>>(6-2*i))&3),4);
+            for(unsigned i=0;i<4;i++)store_be(vr[vd]+4*i,tmp[i]);
+            break;
+        }
+        if((w&0x390)==0x300){ // vmrghw128 / vmrglw128
+            unsigned va=a+(w&32)+((w&0x400)>>4),start=(w&64)?8:0;
+            uint32_t tmp[4];
+            for(unsigned i=0;i<4;i++)
+                tmp[i]=read_be(vr[i&1?vb:va]+start+4*(i/2),4);
+            for(unsigned i=0;i<4;i++)store_be(vr[vd]+4*i,tmp[i]);
+            break;
+        }
         if((w&0x730)==0x710){ // vrlimi128
             unsigned rot=(w>>6)&3;
             uint32_t temp[4];
@@ -879,11 +915,25 @@ __attribute__((target("sse4.1"))) static void step(void){
             if(w&64)cpu.cr=(cpu.cr&~0xf0u)|(hits==4?128:hits?0:32);
             break;
         }
-        if((w&0x3d0)==0xd0){
+        if(!a && (fn==0x7a || fn==0x7e || fn==0x38 || fn==0x3c)){
+            uint8_t tmp[8];
+            for(unsigned i=0;i<8;i++)tmp[i]=vr[vb][i+((w&64)?8:0)];
+            if(w&32){ // vupkhsh128 / vupklsh128
+                for(unsigned i=0;i<4;i++)
+                    store_be(vr[vd]+4*i,(int16_t)read_be(tmp+2*i,2));
+            }else{ // vupkhsb128 / vupklsb128
+                for(unsigned i=0;i<8;i++){
+                    vr[vd][2*i]=0u-(tmp[i]>>7);
+                    vr[vd][2*i+1]=tmp[i];
+                }
+            }
+            break;
+        }
+        if((w&0x3d0)==0xd0 || (w&0x3d0)==0x1d0){ // vslw128 / vsrw128
             unsigned va=a+(w&32)+((w&0x400)>>4);
             for(unsigned i=0;i<16;i+=4){
                 uint32_t x=read_be(vr[va]+i,4),n=vr[vb][i+3]&31;
-                store_be(vr[vd]+i,x<<n);
+                store_be(vr[vd]+i,(w&256)?x>>n:x<<n);
             }
             break;
         }

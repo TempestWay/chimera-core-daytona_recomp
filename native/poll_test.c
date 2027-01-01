@@ -56,9 +56,74 @@ static int test_mesh(void){
     }
     return 1;
 }
+static int test_vectors(void){
+    uint8_t (*v)[16]=cpu.threads[cpu.active].vr;
+    cpu.pc=BASE+0x120000;
+    for(unsigned i=0;i<4;i++){
+        store_be(v[1]+4*i,0xfffffffeu+i);
+        store_be(v[2]+4*i,2);
+        store_be(v[35]+4*i,32+i);
+        store_be(v[36]+4*i,0x80000000);
+    }
+    // The destination aliases one input in all four instructions.
+    store_be(image+0x120000,0x10211080); // vadduwm v1,v1,v2
+    store_be(image+0x120004,0x188419f5); // vsrw128 v36,v36,v35
+    store_be(image+0x120008,0x18a02fa5); // vupkhsh128 v37,v37
+    store_be(image+0x12000c,0x18c037e5); // vupklsh128 v38,v38
+    for(unsigned i=0;i<2;i++){
+        store_be(v[37+i]+8*i,0x80007fff);
+        store_be(v[37+i]+8*i+4,0xffff0000);
+    }
+    for(unsigned i=0;i<4;i++)step();
+    const uint32_t samples[]={0xffff8000,32767,0xffffffff,0};
+    for(unsigned i=0;i<4;i++)
+        if(read_be(v[1]+4*i,4)!=i || read_be(v[36]+4*i,4)!=(0x80000000u>>i) ||
+           read_be(v[37]+4*i,4)!=samples[i] || read_be(v[38]+4*i,4)!=samples[i])return 0;
+    // Reverse v1, then interleave its low words with v2 in place.
+    store_be(image+0x120010,0x18240bd0); // vpermwi128 v1,v1,0xe4
+    store_be(image+0x120014,0x18211340); // vmrglw128 v1,v1,v2
+    store_be(image+0x120018,0x1041124c); // vsplth v2,v2,1
+    store_be(image+0x12001c,0x1064200a); // vaddfp v3,v4,v4
+    store_be(v[4],0x3fc00000);
+    for(unsigned i=0;i<4;i++)step();
+    const uint32_t merged[]={1,2,0,2};
+    for(unsigned i=0;i<4;i++)
+        if(read_be(v[1]+4*i,4)!=merged[i] || read_be(v[2]+4*i,4)!=0x20002)return 0;
+    return !cpu.fault && read_be(v[3],4)==0x40400000;
+}
+static int test_menu_tile(void){
+    // Draw a 1x1 BGRA sprite in the second 160-line pass. Both the
+    // position and the scissor must land at local y=0.
+    cpu.physical_used=0x5000;
+    uint32_t *r=video.reg;
+    video.length[0]=39;video.length[1]=15;
+    video.shader[0][11]=3;video.shader[0][14]=1;video.shader[0][17]=2;
+    r[0x2000]=(2<<16)|80;r[0x2104]=15;r[0x2201]=0x1000706;
+    r[0x2080]=0x7f600000;r[0x2081]=160<<16;r[0x2082]=(320<<16)|80;
+    r[0x4800]=0x80400000;r[0x4801]=(PHYS+0x1000)|6;r[0x4802]=0;
+    r[0x4803]=0xc14;r[0x48be]=PHYS;r[0x48b8]=PHYS+64;r[0x48ae]=PHYS+80;
+    r[0x4120]=r[0x4125]=r[0x412f]=r[0x210f]=r[0x2111]=0x3f800000;
+    store_be(physical+0x1000,0x112233ff);
+    for(unsigned i=0;i<4;i++){
+        store_be(physical+i*12,(i&2)?0x3f800000:0);
+        store_be(physical+i*12+4,(i&1)?0x43210000:0x43200000);
+        store_be(physical+i*12+8,0);
+        store_be(physical+64+i*4,0xffffffff);
+        store_be(physical+80+i*8,0);store_be(physical+84+i*8,0);
+    }
+    for(unsigned i=0;i<4;i++)edram[sample_index(0,160,i&1,i>>1)]=0;
+    if(!sprite_strip(4))return 0;
+    for(unsigned i=0;i<4;i++)
+        if(edram[sample_index(0,160,i&1,i>>1)]!=0xff112233)return 0;
+    cpu.ticks=0;
+    return 1;
+}
 static void test(void){
+
+    if(!test_vectors()){cpu.fault=115;return;}
     if(!test_mesh()){cpu.fault=114;return;}
     if(!test_resolve()){cpu.fault=110;return;}
+    if(!test_menu_tile()){cpu.fault=116;return;}
     cpu.pc=0x82130d90;cpu.msr|=0x8000;cpu.r[30]=BASE+0x55815c;
     cpu.r[1]=STACK+4096;cpu.physical_used=0x5000;
     store_be(image+0x55815c,0xa1000000);
