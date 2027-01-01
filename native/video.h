@@ -400,6 +400,7 @@ static inline uint32_t resolve_four(const uint32_t *q){
     uint32_t high=((q[0]>>8)&mask)+((q[1]>>8)&mask)+((q[80]>>8)&mask)+((q[81]>>8)&mask);
     return (((low+0x20002)>>2)&mask)|((((high+0x20002)>>2)&mask)<<8);
 }
+#include "mesh.h"
 static int resolve_color(void){
     const uint32_t *r=video.reg;
     unsigned control=r[0x2318],info=r[0x231b],pitch=r[0x231a]&16383;
@@ -433,6 +434,17 @@ static int resolve_color(void){
         y0+=offset;y1+=offset;
     }
     cpu.ticks+=(uint64_t)(x1-x0)*(y1-y0)*(tiled_pass?4:1);
+#ifdef DAYTONA_VULKAN
+    // A full tile clears both surfaces. Resolve the background on the CPU
+    // while the GPU computes the foreground, then merge in tiled order.
+    int compact=control==0x100360 && info==0x1000300 && base==0 &&
+        (r[0x2002]&2047)==960 && width==1920 && !x0 && x1==1920 && !y0 && (y1==160 || y1==128) &&
+        vk_flat_depth(y1);
+    if(compact){
+        if(!vk_submit_mesh(y1))return 0;
+        control=0;
+    }else if(!vk_flush())return 0;
+#endif
     if(!tiled_pass){
         for(unsigned y=y0;y<y1;y++)resolve_row(dst,base,width,y,x0,x1,info>>24);
         return 1;
@@ -442,7 +454,7 @@ static int resolve_color(void){
         if(!(x&3) && x1-x>=4){
             typedef uint16_t Eight __attribute__((vector_size(16)));
             typedef uint8_t Bytes __attribute__((vector_size(8)));
-            typedef uint32_t Pair __attribute__((vector_size(8)));
+
             uint32_t *z=edram+sample_index(r[0x2002]&2047,width*2,2*x,2*y);
             uint8_t *p=dst+tiled32(x,y,pitch);
             for(unsigned i=0;i<8;i+=4){
@@ -470,6 +482,22 @@ static int resolve_color(void){
         uint8_t *p=dst+tiled32(x,y,pitch);
         p[0]=(info>>24)?c>>16:c;p[1]=c>>8;p[2]=(info>>24)?c:c>>16;p[3]=c>>24;
     }
+#ifdef DAYTONA_VULKAN
+    if(compact){
+        if(!vk_read(1920*y1*4))return 0;
+        typedef uint32_t Four __attribute__((vector_size(16)));
+        for(unsigned i=0;i<1920*y1;i+=4){
+            Four fg,bg;
+            __builtin_memcpy(&fg,edram+i,16);
+            __builtin_memcpy(&bg,dst+i*4,16);
+            Four v=fg|(bg&(fg==0));
+            __builtin_memcpy(dst+i*4,&v,16);
+        }
+        for(unsigned i=0;i<1920*y1*4;i++){
+            edram[i]=r[0x231e];edram[i+960*1280]=r[0x231d];
+        }
+    }
+#endif
     return 1;
 }
 static int gpu_store(uint32_t addr,uint32_t v){
@@ -488,7 +516,7 @@ static int gpu_reg(unsigned idx,uint32_t value){
         return gpu_store((video.reg[0x1dd]+4*slot)|2,value);
     return 1;
 }
-#include "mesh.h"
+
 #include "dual.h"
 static uint32_t commands[16384];
 static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budget){
@@ -573,7 +601,7 @@ static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budg
                 if(n<=pos)return 0;
                 unsigned draw=a[pos],mode=video.reg[0x2208]&7;
 #ifdef DAYTONA_VULKAN
-                if((mode!=4 || (draw&65535)!=0x8d) && !vk_flush())return 0;
+                if((mode!=4 || (draw&65535)!=0x8d) && !(mode==6 && draw==0x30088) && !vk_flush())return 0;
 #endif
                 // No surface, zero color write masks, depth and stencil disabled.
                 // Restrict this to the single-point startup draw without memory exports.

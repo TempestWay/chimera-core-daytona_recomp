@@ -4,7 +4,7 @@ param(
     [Parameter(Mandatory)][string]$Boot,
     [Parameter(Mandatory)][string]$Movie,
     [Parameter(Mandatory)][string]$Core,
-    [int]$Resume=4500,[int]$End=4676,[switch]$Vulkan
+    [int]$Resume=4500,[int]$End=4676,[switch]$Vulkan,[switch]$Benchmark
 )
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -57,10 +57,24 @@ try {
         finally{$sha.Dispose()}
         if(!$start){$first=$hash}
     }
-    foreach($f in Get-ChildItem -File |Where-Object Name -Match '^0(\.CPU|\.GPU|\.Audio|\.Pad|\.Media|\.Scheduler|-\d+\.tga)$'){
-        $other="$Resume"+$f.Name.Substring(1)
-        if((Get-FileHash $f).Hash -ne (Get-FileHash $other).Hash){throw "Mismatch in $other"}
+    $suffixes=foreach($domain in 'CPU','GPU','Audio','Pad','Media','Scheduler'){".$domain"}
+    foreach($i in ([Math]::Max($Resume,$End-60))..($End-1)){$suffixes+="-$i.tga"}
+    foreach($suffix in $suffixes){
+        if((Get-FileHash "0$suffix").Hash -ne (Get-FileHash "$Resume$suffix").Hash){throw "Mismatch in $suffix"}
     }
     if($first -ne $hash){throw "State payload mismatch $first / $hash"}
     "PASS $Resume..$($End-1), payload $hash"
+    if($Benchmark){
+        # Time a separate process without intermediate captures or state compression.
+        $timed=@('--project',"$Resume.chimeraProject",$Core,'--files',(Split-Path -LiteralPath $Package),
+            '--files',(Split-Path -LiteralPath $Boot),'--state-file','resume.state','--frames',$count,
+            '--screenshot',"$($count-1)=timed.tga",'--dump','CPU=timed.cpu')
+        if($gpu){$timed+=$gpu}
+        $timer=[Diagnostics.Stopwatch]::StartNew()
+        & $runner @timed
+        $timer.Stop()
+        if((Get-FileHash timed.tga).Hash -ne (Get-FileHash "0-$($End-1).tga").Hash -or
+           (Get-FileHash timed.cpu).Hash -ne (Get-FileHash 0.CPU).Hash){throw 'Timed replay diverged'}
+        '{0} {1} frames in {2:F2} s ({3:F2} fps including startup and restore)' -f $renderer,$count,$timer.Elapsed.TotalSeconds,($count/$timer.Elapsed.TotalSeconds)
+    }
 } finally {Pop-Location}

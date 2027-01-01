@@ -21,6 +21,10 @@ uint at(uint base,uint pitch,uint x,uint y){
 [numthreads(16,16,1)]
 void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
     uint node=data.Load(10485760+4*(tile.y*120+tile.x));
+    // On full resolve-and-clear passes depth starts at the far plane.
+    // Mesh fragments replace all samples. Zero means keep the background.
+    bool compact=data.Load(10518400)!=0;
+    uint localDepth=0xffffff00,foreground=0;
     while(node){
         uint t=data.Load(node);node=data.Load(node+4);
         uint4 rect=data.Load4(t+120);
@@ -36,7 +40,8 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
         uint4 info=data.Load4(t+140);
         uint x=id.x*2,y=id.y*2;
         uint za=at(info.y,info.z,x,y),outpos=at(info.x,info.z,x,y);
-        uint4 old=uint4(data.Load2(za),data.Load2(za+320));
+        uint4 old=localDepth;
+        if(!compact)old=uint4(data.Load2(za),data.Load2(za+320));
         uint4 zz=old>>8;
         uint f=(info.w>>4)&7;
         bool4 pass=true;
@@ -67,6 +72,11 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
         }
         uint3 rgb=(uint3)clamp(color+0.5,0,255);
         uint px=rgb.x|(rgb.y<<8)|(rgb.z<<16)|0xff000000;
+        if(compact){
+            foreground=rgb.z|(rgb.y<<8)|(rgb.x<<16)|0xff000000;
+            if(info.w&4)localDepth=z<<8;
+            continue;
+        }
         uint4 dst=px;
         if(!all(pass))dst=pass?dst:uint4(data.Load2(outpos),data.Load2(outpos+320));
         data.Store2(outpos,dst.xy);data.Store2(outpos+320,dst.zw);
@@ -75,4 +85,5 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
             data.Store2(za,nz.xy);data.Store2(za+320,nz.zw);
         }
     }
+    if(compact)data.Store(tiled(id.x,id.y,1920,4),foreground);
 }

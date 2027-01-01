@@ -3,7 +3,8 @@
 enum { VK_TILES=120*68 };
 static uint32_t tails[VK_TILES],vk_used,groups_x,groups_y;
 static struct {const void *ptr;unsigned size,offset;} textures[2048];
-static unsigned texture_count;
+static unsigned texture_count,standard_tile;
+_Static_assert(sizeof edram+sizeof tails==10518400,"shader mode offset");
 static uint32_t *vk_word(unsigned pos){return (uint32_t*)(mapped+pos);}
 static unsigned upload(const uint8_t *src,unsigned size){
     for(unsigned i=0;i<texture_count;i++)
@@ -14,11 +15,24 @@ static unsigned upload(const uint8_t *src,unsigned size){
     textures[texture_count++]=(typeof(textures[0])){src,size,start};
     return start;
 }
-static int vk_flush(void){
+static int vk_submit_mesh(unsigned rows){
     if(!vk_used)return 1;
-    int ok=vk_run(vk_used,groups_x,groups_y);
+    *vk_word(sizeof edram+sizeof tails)=rows;
+    int ok=vk_submit(vk_used,rows?120:groups_x,rows?rows/16:groups_y,rows!=0);
     vk_used=0;texture_count=0;groups_x=groups_y=0;
     return ok;
+}
+static int vk_flush(void){
+    return !vk_used || (vk_submit_mesh(0) && vk_read(sizeof edram));
+}
+static int vk_flat_depth(unsigned rows){
+    if(!vk_used || !standard_tile || groups_y>rows/16)return 0;
+    const uint32_t *z=edram+960*1280;
+    uint32_t changed=0;
+    // The low byte is stencil. Mesh draws compare only depth and
+    // both planes are unconditionally cleared after this resolve.
+    for(unsigned i=0;i<1920*rows*4;i++)changed|=~z[i];
+    return !(changed>>8);
 }
 static int vk_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c,
                        unsigned l,unsigned t,unsigned r,unsigned end,float scale,int white){
@@ -26,8 +40,10 @@ static int vk_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c,
         if(!vk_open())return 0;
         memset(mapped+sizeof edram,0,sizeof tails);
         memset(tails,0,sizeof tails);
-        vk_used=sizeof edram+sizeof tails;
+        vk_used=sizeof edram+sizeof tails+4;
+        standard_tile=1;
     }
+    if(m->base || m->depth!=960 || m->surf!=1920 || end>160)standard_tile=0;
     unsigned tex=0,pal=0;
     if(video.length[1]==39){
         tex=upload(m->texels,(m->pitch*m->rows*2+4095)&~4095u);

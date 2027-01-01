@@ -12,6 +12,7 @@ static struct {
     VkPipelineLayout layout;
     VkPipeline pipe;
     VkCommandBuffer cmd;
+    VkFence fence;
 } vg;
 void *memset(void *p,int v,size_t n){for(size_t i=0;i<n;i++)((uint8_t*)p)[i]=v;return p;}
 void *memcpy(void *p,const void *s,size_t n){
@@ -44,6 +45,8 @@ static int vk_open(void){
     CHECK(V(CreateDevice)(pd,&di,0,&vg.dev));
     VkDevice d=vg.dev;
     V(GetDeviceQueue)(d,i,0,&vg.queue);
+    VkFenceCreateInfo fi={.sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    CHECK(V(CreateFence)(d,&fi,0,&vg.fence));
     VkCommandPool pool;
     VkCommandPoolCreateInfo pi={.sType=VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,.queueFamilyIndex=i,.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT};
     CHECK(V(CreateCommandPool)(d,&pi,0,&pool));
@@ -92,8 +95,9 @@ static int vk_open(void){
     vg.ready=1;
     return 1;
 }
-static int vk_run(unsigned size,unsigned width,unsigned height){
+static int vk_submit(unsigned size,unsigned width,unsigned height,int compact){
     VkMappedMemoryRange range={.sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,.memory=vg.mem,.size=(size+4095u)&~4095u};
+    if(compact){range.offset=sizeof edram;range.size-=range.offset;}
     CHECK(V(FlushMappedMemoryRanges)(vg.dev,1,&range));
     VkCommandBuffer cmd=vg.cmd;
     VkCommandBufferBeginInfo begin={.sType=VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -105,9 +109,13 @@ static int vk_run(unsigned size,unsigned width,unsigned height){
     V(CmdPipelineBarrier)(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,1,&barrier,0,0,0,0);
     CHECK(V(EndCommandBuffer)(cmd));
     VkSubmitInfo si={.sType=VK_STRUCTURE_TYPE_SUBMIT_INFO,.commandBufferCount=1,.pCommandBuffers=&cmd};
-    CHECK(V(QueueSubmit)(vg.queue,1,&si,0));
-    CHECK(V(QueueWaitIdle)(vg.queue));
-    range.size=sizeof edram;
+    CHECK(V(QueueSubmit)(vg.queue,1,&si,vg.fence));
+    return 1;
+}
+static int vk_read(unsigned bytes){
+    CHECK(V(WaitForFences)(vg.dev,1,&vg.fence,VK_TRUE,UINT64_MAX));
+    CHECK(V(ResetFences)(vg.dev,1,&vg.fence));
+    VkMappedMemoryRange range={.sType=VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,.memory=vg.mem,.size=bytes};
     CHECK(V(InvalidateMappedMemoryRanges)(vg.dev,1,&range));
     return 1;
 }

@@ -67,3 +67,13 @@ A compilação requer Python 3 e DXC com geração de SPIR-V. Passe caminhos abs
 Use um arquivo de texto com uma linha de entrada do Chimera por quadro em `$Movie`. O intervalo começa após 4500 avanços e termina após 4676. A segunda execução começa em outro processo do Chimera. O teste compara até 60 imagens finais, CPU, GPU, áudio, controle, mídia, escalonador e o conteúdo comprimido do estado, excluindo o rótulo relativo de quadro. Omita `-Vulkan` para testar em software.
 
 Na RTX 4060 Ti, a repetição dos mesmos 176 quadros levou 56,99 s em software e 93,71 s em Vulkan, incluindo a abertura e a restauração pelo runner. O tempo varia conforme a máquina. O custo de sincronização com a CPU ainda limita o modo Vulkan. Os estados finais coincidiram com os respectivos testes contínuos em cada modo. Isso não garante determinismo entre drivers ou em outros trechos do jogo.
+
+### Medição de Vulkan e teste no TAStudio
+
+Mantenha o Greenzone em Off. Crie um branch manual durante a corrida, salve o projeto, feche o Chimera e abra o projeto pelo menu de recentes. Carregue o branch e avance um quadro. Com o Movie de 4.676 quadros, o Branch 1 restaurou o quadro 3672 e a corrida avançou para 3673 a 282 km/h.
+
+Use `-Benchmark` com `race-test.ps1` para cronometrar uma terceira sessão com somente a captura final e o registro da CPU. A medição inclui abertura e restauração. O teste interrompe se o resultado divergir da execução contínua. Para comparar versões, use o mesmo Movie e gere um estado separado com cada binário.
+
+O caminho compacto exige profundidade inicial máxima, superfícies conhecidas e limpeza completa das duas superfícies após a resolução. O shader mantém a profundidade local e devolve uma cor por pixel coberto. Enquanto isso, a CPU resolve o fundo. Uma cerca Vulkan sinaliza quando a composição pode ler os pixels. Nos demais casos o core sincroniza a memória gráfica completa.
+
+Na comparação alternada de dois testes por versão com a RTX 4060 Ti, o tempo médio dos últimos 176 quadros caiu de 85,54 s para 78,51 s. As 60 imagens finais após a restauração e o estado descompactado completo coincidiram com a execução contínua na versão nova. Os tempos variam com a carga da máquina.
