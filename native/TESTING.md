@@ -111,3 +111,15 @@ A coleta salva um estado no início do trecho e calcula a diferença entre os co
 O gerador agrupa instruções consecutivas e usa o mesmo código de execução do interpretador. A CPU verifica a instrução em memória antes de cada operação e volta ao interpretador se ela mudar ou faltar tempo antes de um evento. O uso de perfil é opcional. Sem o parâmetro `-Profile`, a compilação dispensa o arquivo de contadores. O cabeçalho gerado e o binário especializado contêm constantes do executável local. Mantenha esses arquivos em build/native e não os distribua.
 
 Com o perfil local de corrida, 396 blocos cobriram 68,95% das instruções contadas. No teste alternado de 70 avanços a média passou de 21,60 para 18,03 segundos. Na versão anterior à correção das bordas, a volta de 4.676 quadros terminou com os mesmos dados de CPU, GPU, P1 e áudio da versão sem especialização. A restauração após 4.500 avanços reproduziu as últimas 60 imagens e os 363.437.674 bytes do estado final. O trecho de 176 quadros levou 41,62 segundos com abertura, capturas e gravação. O ganho depende do perfil e da carga da máquina.
+
+### Comparar branches reais no TAStudio
+
+Na cópia isolada de 12/12, com Greenzone em Off e gravação desligada, criei o Branch 1 no quadro 3.930 e o Branch 2 em 4.675. Fechei o Chimera, reabri o projeto pelo menu de recentes e carreguei o Branch 1 pelo estado. Avancei um quadro antes da busca para que o TAStudio partisse de 3.931. Após mais 744 avanços, gravei o Branch 3 no mesmo quadro do Branch 2. Os dois mostraram a segunda volta, posição 32, 260 km/h e melhor volta de 19,64 s.
+
+O projeto contém as entradas dos branches. Os arquivos de estado ficam no cache local do projeto. Preserve os dois estados e o core correspondente. Para comparar os resultados, use dois arquivos .state do mesmo quadro e um log em texto com as entradas seguintes. O parâmetro Start indica o índice da primeira entrada a aplicar nesse log, a partir de zero.
+
+```powershell
+./native/branch-test.ps1 -Package $package -Boot build/native/boot.img -Core $core -First $branch2 -Second $branch3 -Movie $following -Start 0 -Frames 60
+```
+
+Usei a última entrada da volta e mais 59 neutras. As 60 imagens e os 12 domínios de memória finais coincidiram. Os arquivos de estado completos diferiram. A restauração recria o contexto Vulkan e pode acrescentar páginas à lista de memória modificada. Depois de restaurar ambos e avançar 60 quadros, os dez bytes diferentes nos estados descompactados correspondiam ao ordinal do contexto na marca do SDK, nos oito identificadores da GPU e no mapeamento da memória. O teste relata separadamente a igualdade dos arquivos e a das saídas. Esses resultados se limitam ao trecho e à configuração testados.
