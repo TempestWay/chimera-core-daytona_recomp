@@ -269,21 +269,28 @@ static uint32_t sample_blend(uint32_t src,uint32_t dst,unsigned a){
         out|=((((src>>k)&255)*a+((dst>>k)&255)*(255-a)+127)/255)<<k;
     return out;
 }
+// Test shared edges in screen space. A long quad can round the final
+// normalized coordinate to 1 even when the sample is inside. The adjacent
+// quad then rejects that same sample, leaving a seam in the background.
+static inline int covered(float center,float a,float b){
+    return a<b?(center>=a && center<b):(center>=b && center<a);
+}
 // Axis-aligned, white-tinted BC3 backgrounds use one texel for all four
 // MSAA samples. Compute horizontal coordinates once and decode the four
 // 565 palette entries once per block along each scanline.
 static void scenery(const uint8_t *src,unsigned blocks,unsigned w,unsigned h,
                      unsigned left,unsigned right,unsigned top,unsigned end,
-                     float x0,float y0,float ax,float by,float u0,float du,float v0,float dv,
+                     float x0,float y0,float x1,float y1,float u0,float du,float v0,float dv,
                      unsigned base,unsigned pitch){
+    float ax=x1-x0,by=y1-y0;
     uint16_t xs[1920];
     for(unsigned i=left;i<right;i++){
         float f=(i+0.5f-x0)/ax,s=u0+f*du;
-        xs[i]=!(f>=0 && f<1)?65535:s<=0?0:s>=1?w-1:(unsigned)(s*w);
+        xs[i]=!covered(i+0.5f,x0,x1)?65535:s<=0?0:s>=1?w-1:(unsigned)(s*w);
     }
     for(unsigned j=top;j<end;j++){
         float f=(j+0.5f-y0)/by;
-        if(!(f>=0 && f<1))continue;
+        if(!covered(j+0.5f,y0,y1))continue;
         float t=v0+f*dv;
         unsigned ty=t<=0?0:t>=1?h-1:(unsigned)(t*h),block_y=ty/4;
         unsigned prev=~0u,colors[4],indices=0;
@@ -403,7 +410,7 @@ static int sprite_strip(unsigned vertices){
         cpu.ticks+=(right-left)*(end-top)*sx*sy;
         if(msaa==2 && tiled && compressed && !solid && tint==0xffffffff &&
            r[0x2201]==0x1000706 && ay==0 && bx==0 && u[0]==u[1] && v[0]==v[2]){
-            scenery(src,blocks,w,h,left,right,top,end,x[0],y[0],ax,by,
+            scenery(src,blocks,w,h,left,right,top,end,x[0],y[0],x[2],y[1],
                     u[0],u[2]-u[0],v[0],v[1]-v[0],r[0x2001]&2047,screen);
             continue;
         }

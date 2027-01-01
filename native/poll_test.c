@@ -8,6 +8,13 @@ static void simulate(unsigned cycles){
     for(unsigned i=0;i<cycles;i++){cpu.ticks++;cpu.slice++;step();}
 }
 static int test_scenery(void){
+    const float edges[]={88.50003f,1504.50012f,88.5f,1504.5f};
+    for(unsigned i=0;i<4;i++){
+        float center=i&1?1504.5f:88.5f,edge=edges[i];
+        if(covered(center,-4639.5f,edge)+covered(center,edge,7648.5f)!=1 ||
+           covered(center,edge,-4639.5f)+covered(center,7648.5f,edge)!=1 ||
+           covered(center,edge,7648.5f)!=(center>=edge))return 0;
+    }
     static uint8_t data[2*16384];
     // Opaque, fully transparent and interpolated alpha blocks. Deliberately
     // cover non-aligned edges, a tile boundary and a reversed horizontal UV.
@@ -20,7 +27,7 @@ static int test_scenery(void){
     for(unsigned flip=0;flip<2;flip++){
         for(unsigned y=0;y<40;y++)for(unsigned x=0;x<320;x++)
             edram[sample_index(16,320,x,y)]=0xff800000|(y*320+x);
-        scenery(data,64,160,16,3,157,0,20,0,2,160,16,flip,flip?-1:1,0,1,16,160);
+        scenery(data,64,160,16,3,157,0,20,0,2,160,18,flip,flip?-1:1,0,1,16,160);
         for(unsigned y=0;y<40;y++)for(unsigned x=0;x<320;x++){
             unsigned px=x/2,py=y/2;
             uint32_t expected=0xff800000|(y*320+x);
