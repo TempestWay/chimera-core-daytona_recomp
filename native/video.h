@@ -230,9 +230,13 @@ static int sprite_strip(unsigned vertices){
     unsigned w=1+(tex[2]&8191),h=1+((tex[2]>>13)&8191);
     unsigned pitch=((tex[0]>>22)&511)*32,screen=r[0x2000]&16383;
     int tiled=tex[0]>>31;
+    unsigned msaa=(r[0x2000]>>16)&3;
+    unsigned sx=msaa==2?2:1,sy=msaa?2:1;
+    int ox=msaa?((int32_t)(r[0x2080]<<17)>>17):0;
+    int oy=msaa?((int32_t)(r[0x2080]<<1)>>17):0;
     if(video.length[0]!=39 || video.length[1]!=15 ||
        (tex[1]&255)!=20 || (tex[3]&4095)!=0xd10 || !screen || w>pitch ||
-       (r[0x2000]&0x30000) || r[0x2201]!=0x1000706 || (r[0x2200]&3) ||
+       msaa>2 || r[0x2201]!=0x1000706 || (r[0x2200]&3) ||
        (r[0x2104]&15)!=15 || screen>1920)return 0;
     unsigned blocks=tiled?((pitch+127)/128)*32:pitch/4;
     unsigned rows=tiled?((h+127)/128)*32:(h+3)/4;
@@ -254,6 +258,7 @@ static int sprite_strip(unsigned vertices){
             if(!(d>0))return 0;
             x[i]=(a*component(r[0x4120])+component(r[0x412c]))/d*component(r[0x210f])+component(r[0x2110]);
             y[i]=(b*component(r[0x4125])+component(r[0x412d]))/d*component(r[0x2111])+component(r[0x2112]);
+            x[i]+=ox;y[i]+=oy;
             u[i]=component(read_be(uv+i*ts,4));v[i]=component(read_be(uv+i*ts+4,4));
             if(!(u[i]>=-1 && u[i]<=2 && v[i]>=-1 && v[i]<=2) || read_be(color+i*cs,4)!=tint)return 0;
         }
@@ -280,7 +285,15 @@ static int sprite_strip(unsigned vertices){
         unsigned top=ymin<=0?0:ymin>=bottom?bottom:(unsigned)ymin;
         unsigned right=xmax>=screen?screen:xmax<=0?0:(unsigned)xmax+1;
         unsigned end=ymax>=bottom?bottom:ymax<=0?0:(unsigned)ymax+1;
-        cpu.ticks+=(right-left)*(end-top);
+        if(msaa){
+            unsigned clipx=r[0x2081]&16383,clipy=(r[0x2081]>>16)&16383;
+            unsigned maxx=r[0x2082]&16383;
+            if(left<clipx)left=clipx;
+            if(top<clipy)top=clipy;
+            if(right>maxx)right=maxx;
+            if(left>=right || top>=end)continue;
+        }
+        cpu.ticks+=(right-left)*(end-top)*sx*sy;
         for(unsigned j=top;j<end;j++){
             float dy=j+0.5f-y[0];
             for(unsigned i=left;i<right;i++){
@@ -302,15 +315,18 @@ static int sprite_strip(unsigned vertices){
                 uint32_t c=bc3(src+off,4*(ty&3)+(tx&3));
                 unsigned alpha=((c>>24)*(tint>>24)+127)/255;
                 if(!alpha)continue;
-                uint32_t *p=edram+sample_index(r[0x2001]&2047,screen,i,j);
-                if(alpha==255 && tint==0xffffffffu){*p=c;continue;}
-                uint32_t out=alpha<<24;
-                for(unsigned k=0;k<3;k++){
-                    unsigned f=(((c>>(k*8))&255)*((tint>>(16-k*8))&255)+127)/255;
-                    unsigned bg=(*p>>(k*8))&255;
-                    out|=((alpha*f+(255-alpha)*bg+127)/255)<<(k*8);
+                // Shade once per pixel and blend against each covered sample.
+                for(unsigned dy=0;dy<sy;dy++)for(unsigned dx=0;dx<sx;dx++){
+                    unsigned at=sample_index(r[0x2001]&2047,screen*sx,i*sx+dx,j*sy+dy);
+                    if(alpha==255 && tint==0xffffffffu){edram[at]=c;continue;}
+                    uint32_t out=alpha<<24;
+                    for(unsigned k=0;k<3;k++){
+                        unsigned f=(((c>>(k*8))&255)*((tint>>(16-k*8))&255)+127)/255;
+                        unsigned bg=(edram[at]>>(k*8))&255;
+                        out|=((alpha*f+(255-alpha)*bg+127)/255)<<(k*8);
+                    }
+                    edram[at]=out;
                 }
-                *p=out;
             }
         }
     }
@@ -403,6 +419,7 @@ static int gpu_reg(unsigned idx,uint32_t value){
         return gpu_store((video.reg[0x1dd]+4*slot)|2,value);
     return 1;
 }
+#include "mesh.h"
 static uint32_t commands[16384];
 static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budget){
     if(depth>4 || words>*budget || (base&3))return 0;
@@ -459,6 +476,17 @@ static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budg
                 if(n!=2 || !gpu_stream(addr,len,depth+1,budget))return 0;
                 break;
             }
+            case 0x2f:{
+                static const unsigned offsets[]={0x4000,0x4800,0x4900,0x4908,0x2000};
+                static const unsigned sizes[]={2048,192,8,32,2048};
+                unsigned kind=(a[1]>>16)&255,first=a[1]&2047,len=a[2]&4095;
+                if(n!=3 || kind>=5 || first+len>sizes[kind] || (a[0]&3))return 0;
+                uint8_t *p=gpu_ptr(a[0]&0x3fffffff,len*4);
+                if(!p)return 0;
+                for(unsigned i=0;i<len;i++)
+                    if(!gpu_reg(offsets[kind]+first+i,read_be(p+4*i,4)))return 0;
+                break;
+            }
             case 0x2d:case 0x55:case 0x56:{
                 unsigned start=a[0]&0xffff;
                 if(((h>>8)&127)==0x2d){
@@ -478,6 +506,7 @@ static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budg
                 // Restrict this to the single-point startup draw without memory exports.
                 if(mode==4 && (draw&65535)==0x86 && sprite_strip(draw>>16))break;
                 if(mode==4 && draw==0x4008d && texture_blit())break;
+                if(mode==4 && (draw&65535)==0x8d && mesh_quads(draw>>16))break;
                 if(mode==6 && draw==0x30088 && resolve_color())break;
                 if((mode==4 || mode==5) && draw==0x30088 && rectangle())break;
                 if(mode && (mode!=4 || draw!=0x10081 ||
@@ -533,6 +562,19 @@ static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budg
             case 0x3d:
                 for(unsigned i=1;i<n;i++)if(!gpu_store(a[0]+4*(i-1),WORD(cursor+i)))return 0;
                 break;
+            case 0x5a:{
+                // Conservative bounds of the active scissor, in 8-pixel units.
+                if(n!=2 || (a[1]&3)!=1)return 0;
+                uint8_t *dst=gpu_ptr(a[1]&~3u,12);if(!dst)return 0;
+                unsigned lo=video.reg[0x2081],hi=video.reg[0x2082];
+                for(unsigned k=0;k<2;k++){
+                    unsigned first=(lo>>(16*k))&16383,last=(hi>>(16*k))&16383;
+                    store_be(dst+4*k,((first/8)<<16)|((last+7)/8));
+                }
+                store_be(dst+8,1);
+                video.reg[0x21f9]=a[0]&63;
+                break;
+            }
             case 0x58:
                 if(n!=3 || !gpu_store(a[1],a[0]>>31?video.vblank:a[2]))return 0;
                 video.reg[0x21f9]=a[0]&63;

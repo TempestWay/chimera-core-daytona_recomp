@@ -27,7 +27,37 @@ static int test_resolve(void){
     }
     return 1;
 }
+static int test_mesh(void){
+    static uint8_t seen[64*64];
+    for(unsigned y=0;y<64;y++)for(unsigned x=0;x<64;x++){
+        unsigned p=tiled16(x,y,64);
+        if((p&1) || p>=sizeof seen*2 || seen[p/2])return 0;
+        seen[p/2]=1;
+    }
+    // Intersect the top-left corner with a scissor rectangle and
+    // verify all four samples. A farther surface must fail depth.
+    Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x36,
+            .left=1,.top=1,.right=5,.bottom=5};
+    MeshVertex a={.x=0,.y=0,.z=0.25f,.w=1,.red=255};
+    MeshVertex b=a,c=a;b.x=8;c.y=8;
+    video.length[1]=18;
+    for(unsigned y=0;y<16;y++)for(unsigned x=0;x<16;x++){
+        edram[sample_index(20,160,x,y)]=0;
+        edram[sample_index(32,160,x,y)]=0xffffff55;
+    }
+    mesh_triangle(&m,a,b,c);
+    a.z=b.z=c.z=0.75f;a.red=b.red=c.red=0;
+    mesh_triangle(&m,a,b,c);
+    for(unsigned y=0;y<16;y++)for(unsigned x=0;x<16;x++){
+        unsigned px=x/2,py=y/2;
+        int inside=px>=1 && py>=1 && px<5 && py<5 && px+py<=7;
+        uint32_t col=edram[sample_index(20,160,x,y)],z=edram[sample_index(32,160,x,y)];
+        if(col!=(inside?0xff0000ffu:0) || z!=(inside?0x40000055:0xffffff55))return 0;
+    }
+    return 1;
+}
 static void test(void){
+    if(!test_mesh()){cpu.fault=114;return;}
     if(!test_resolve()){cpu.fault=110;return;}
     cpu.pc=0x82130d90;cpu.msr|=0x8000;cpu.r[30]=BASE+0x55815c;
     cpu.r[1]=STACK+4096;cpu.physical_used=0x5000;
