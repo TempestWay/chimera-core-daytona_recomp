@@ -110,7 +110,12 @@ static int present(unsigned address,unsigned w,unsigned h){
     return 1;
 }
 // 2048 tiles of 80 x 16 samples at 32 bits per sample.
+#ifdef DAYTONA_VULKAN
+#include "vk_libc/stdlib.h"
+#define edram (*(uint32_t (*)[2048*1280])mapped)
+#else
 static uint32_t edram[2048*1280];
+#endif
 static unsigned sample_index(unsigned base,unsigned pitch,unsigned x,unsigned y){
     unsigned tile=base+(y/16)*((pitch+79)/80)+x/80;
     return (tile&2047)*1280+(y%16)*80+x%80;
@@ -158,12 +163,16 @@ static int rectangle(void){
     if(hi[0]>pitch)return 0;
     unsigned sx=msaa==2?2:1,sy=msaa?2:1;
     pitch*=sx;lo[0]*=sx;hi[0]*=sx;lo[1]*=sy;hi[1]*=sy;
-    for(unsigned y=lo[1];y<hi[1];y++)for(unsigned x=lo[0];x<hi[0];x++){
-        edram[sample_index(base,pitch,x,y)]=color;
+    for(unsigned y=lo[1];y<hi[1];y++)for(unsigned x=lo[0];x<hi[0];){
+        unsigned n=80-x%80;
+        if(n>hi[0]-x)n=hi[0]-x;
+        uint32_t *dst=edram+sample_index(base,pitch,x,y);
+        for(unsigned i=0;i<n;i++)dst[i]=color;
         if(both){
-            unsigned at=sample_index(regs[0x2002]&2047,pitch,x,y);
-            edram[at]=zvalue|(edram[at]&255);
+            uint32_t *z=edram+sample_index(regs[0x2002]&2047,pitch,x,y);
+            for(unsigned i=0;i<n;i++)z[i]=zvalue|(z[i]&255);
         }
+        x+=n;
     }
     // Synchronous software GPU. Charge a fixed guest cycle per sample
     // so a stream of full-surface draws cannot run at zero virtual cost.
@@ -195,9 +204,20 @@ static int texture_blit(void){
         if(!(u.f>=0 && v.f>=0 && u.f*w>= (i>=2?w-1:0) && u.f*w<(i>=2?w:1)
              && v.f*h>= (i==1 || i==2?h-1:0) && v.f*h<(i==1 || i==2?h:1)))return 0;
     }
-    for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;x++){
+    typedef uint32_t Four __attribute__((vector_size(16)));
+    for(unsigned y=0;y<h;y++)for(unsigned x=0;x<w;){
         const uint8_t *p=src+tiled32(x,y,pitch);
-        edram[sample_index(r[0x2001]&2047,w,x,y)]=p[2]|p[1]<<8|p[0]<<16|(uint32_t)p[3]<<24;
+        uint32_t *dst=edram+sample_index(r[0x2001]&2047,w,x,y);
+        if(x+4<=w){
+            Four c;
+            __builtin_memcpy(&c,p,16);
+            c=(c&0xff00ff00u)|((c&255u)<<16)|((c>>16)&255u);
+            __builtin_memcpy(dst,&c,16);
+            x+=4;
+        }else{
+            *dst=p[2]|p[1]<<8|p[0]<<16|(uint32_t)p[3]<<24;
+            x++;
+        }
     }
     cpu.ticks+=w*h;
     return 1;
@@ -372,6 +392,14 @@ static void resolve_row(uint8_t *dst,unsigned base,unsigned pitch,unsigned y,
         }
     }
 }
+static inline uint32_t resolve_four(const uint32_t *q){
+    // The four samples fit in one 80x16 tile. Pair alternate channels
+    // so that their sums cannot carry into another lane.
+    const uint32_t mask=0xff00ff;
+    uint32_t low=(q[0]&mask)+(q[1]&mask)+(q[80]&mask)+(q[81]&mask);
+    uint32_t high=((q[0]>>8)&mask)+((q[1]>>8)&mask)+((q[80]>>8)&mask)+((q[81]>>8)&mask);
+    return (((low+0x20002)>>2)&mask)|((((high+0x20002)>>2)&mask)<<8);
+}
 static int resolve_color(void){
     const uint32_t *r=video.reg;
     unsigned control=r[0x2318],info=r[0x231b],pitch=r[0x231a]&16383;
@@ -410,15 +438,35 @@ static int resolve_color(void){
         return 1;
     }
     for(unsigned y=y0;y<y1;y++)for(unsigned x=x0;x<x1;x++){
-        uint32_t sum[4]={0};
-        for(unsigned k=0;k<4;k++){
-            unsigned index=sample_index(base,width*2,2*x+(k&1),2*y+(k>>1));
-            for(unsigned j=0;j<4;j++)sum[j]+=(edram[index]>>(8*j))&255;
-            if(control&256)edram[index]=r[0x231e];
-            if(control&512)edram[sample_index(r[0x2002]&2047,width*2,2*x+(k&1),2*y+(k>>1))]=r[0x231d];
+        uint32_t *q=edram+sample_index(base,width*2,2*x,2*y);
+        if(!(x&3) && x1-x>=4){
+            typedef uint16_t Eight __attribute__((vector_size(16)));
+            typedef uint8_t Bytes __attribute__((vector_size(8)));
+            typedef uint32_t Pair __attribute__((vector_size(8)));
+            uint32_t *z=edram+sample_index(r[0x2002]&2047,width*2,2*x,2*y);
+            uint8_t *p=dst+tiled32(x,y,pitch);
+            for(unsigned i=0;i<8;i+=4){
+                Bytes a,b,d,e;
+                __builtin_memcpy(&a,q+i,8);__builtin_memcpy(&b,q+i+2,8);
+                __builtin_memcpy(&d,q+i+80,8);__builtin_memcpy(&e,q+i+82,8);
+                Eight ab=__builtin_convertvector(a,Eight)+__builtin_convertvector(d,Eight);
+                Eight de=__builtin_convertvector(b,Eight)+__builtin_convertvector(e,Eight);
+                Eight lo=__builtin_shufflevector(ab,de,0,1,2,3,8,9,10,11);
+                Eight hi=__builtin_shufflevector(ab,de,4,5,6,7,12,13,14,15);
+                Bytes v=__builtin_convertvector((lo+hi+2)>>2,Bytes);
+                if(info>>24)v=__builtin_shufflevector(v,v,2,1,0,3,6,5,4,7);
+                __builtin_memcpy(p+2*i,&v,8);
+            }
+            if(control&256)for(int i=0;i<8;i++)q[i]=q[i+80]=r[0x231e];
+            if(control&512)for(int i=0;i<8;i++)z[i]=z[i+80]=r[0x231d];
+            x+=3;continue;
         }
-        uint32_t c=0;
-        for(unsigned j=0;j<4;j++)c|=((sum[j]+2)/4)<<(8*j);
+        uint32_t c=resolve_four(q);
+        if(control&256)q[0]=q[1]=q[80]=q[81]=r[0x231e];
+        if(control&512){
+            uint32_t *z=edram+sample_index(r[0x2002]&2047,width*2,2*x,2*y);
+            z[0]=z[1]=z[80]=z[81]=r[0x231d];
+        }
         uint8_t *p=dst+tiled32(x,y,pitch);
         p[0]=(info>>24)?c>>16:c;p[1]=c>>8;p[2]=(info>>24)?c:c>>16;p[3]=c>>24;
     }
@@ -524,6 +572,9 @@ static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budg
                 unsigned pos=((h>>8)&127)==0x22;
                 if(n<=pos)return 0;
                 unsigned draw=a[pos],mode=video.reg[0x2208]&7;
+#ifdef DAYTONA_VULKAN
+                if((mode!=4 || (draw&65535)!=0x8d) && !vk_flush())return 0;
+#endif
                 // No surface, zero color write masks, depth and stencil disabled.
                 // Restrict this to the single-point startup draw without memory exports.
                 if(mode==4 && (draw&65535)==0x86 &&
@@ -620,7 +671,11 @@ static int gpu_submit(unsigned index){
     if(!p || index>=size || video.read>=size)return 0;
     unsigned n=(index-video.read)&(size-1),budget=1<<20;
     for(unsigned i=0;i<n;i++)commands[i]=read_be(p+4*((video.read+i)&(size-1)),4);
-    if(!gpu_stream(video.ring+4*video.read,n,0,&budget))return video.pending;
+    int complete=gpu_stream(video.ring+4*video.read,n,0,&budget);
+#ifdef DAYTONA_VULKAN
+    if(!vk_flush())return 0;
+#endif
+    if(!complete)return video.pending;
     if(video.writeback){
         uint8_t *out=gpu_ptr(video.writeback,4);if(!out)return 0;
         store_be(out,index);

@@ -80,6 +80,10 @@ static uint8_t *map(uint32_t a,unsigned n){
     cpu.fault=2;cpu.address=a;return 0;
 }
 static uint64_t read_be(uint8_t *p,unsigned n){
+    if(n==4){uint32_t x;__builtin_memcpy(&x,p,4);return __builtin_bswap32(x);}
+    if(n==8){uint64_t x;__builtin_memcpy(&x,p,8);return __builtin_bswap64(x);}
+    if(n==2){uint16_t x;__builtin_memcpy(&x,p,2);return __builtin_bswap16(x);}
+    if(n==1)return *p;
     uint64_t v=0;
     while(n--) v=v*256+*p++;
     return v;
@@ -151,7 +155,9 @@ static int xam_complete(unsigned addr,unsigned result){
     cpu.r[3]=997;
     return 1;
 }
-__attribute__((target("sse4.1"))) static void step(void){
+static uint64_t frame_deadline;
+__attribute__((target("sse4.1"))) static void run_instructions(int batch){
+again:;
     uint32_t pc=cpu.pc,next=pc+4;
     if(pc==0x7ffe0200 && audio.worker && audio.worker==cpu.active){audio_return();return;}
     if(pc==0x7ffe0100 && video.irq_active==cpu.active+1){finish_irq();return;}
@@ -1401,14 +1407,27 @@ decode:
         uint8_t *p=map(addr,n);
         if(!p)return;
         if(load)r[d]=(op==42 || op==43)?(uint64_t)(int16_t)read_be(p,n):read_be(p,n);
-        else for(unsigned i=0;i<n;i++)p[n-i-1]=r[d]>>(8*i);
+        else if(n==4)store_be(p,r[d]);
+        else if(n==8){uint64_t x=__builtin_bswap64(r[d]);__builtin_memcpy(p,&x,8);}
+        else if(n==2){uint16_t x=__builtin_bswap16(r[d]);__builtin_memcpy(p,&x,2);}
+        else *p=r[d];
         if(update)r[a]=addr;
         break;
     }
     default:unsupported:cpu.fault=1;return;
     }
     cpu.pc=next;cpu.retired++;
+    // Continue in the interpreter until the next observable event. The
+    // outer dispatcher owns the first tick, scheduling and all interrupts.
+    if(batch && !cpu.fault && cpu.ticks<frame_deadline &&
+       !video.irq_active && !video.irq_mask && cpu.ticks+1<video.next_vblank &&
+       cpu.slice<4095 && !cpu.threads[cpu.active].suspended &&
+       next!=0x82130d90){
+        cpu.slice++;cpu.ticks++;
+        goto again;
+    }
 }
+static void step(void){run_instructions(0);}
 
 // miniBox x86-64 ABI (MACHINE-SPEC section on syscalls).
 // Install a stable guest thread pointer using the kit's waterbox musl ABI
@@ -1430,6 +1449,9 @@ static long vfs(long nr,long fd,long buf,long len){
 }
 ECL_EXPORT int Init(void){
     if(!mount_live())return 0;
+#ifdef DAYTONA_VULKAN
+    if(vkready && !vk_open())return 0;
+#endif
     long fd=open_slot("boot");
     if(fd<0)return 0;
     long got=vfs(0,fd,(long)image,sizeof image);
@@ -1482,7 +1504,6 @@ static void latch_pad(void){
     }
 }
 #if STEPS == 0
-static uint64_t frame_deadline;
 static unsigned frame_phase;
 // Guard both code ranges against a mismatched image or guest writes.
 static uint32_t poll_signature(unsigned start,unsigned bytes){
@@ -1534,7 +1555,11 @@ ECL_EXPORT void FrameAdvance(uint64_t frame){
         if(!video.irq_active && ++cpu.slice>=4096 && (cpu.msr&0x8000)){schedule();cpu.slice=0;}
         cpu.ticks++;
         gpu_interrupt();
+#if STEPS == 0 && !defined(REFERENCE_POLL)
+        run_instructions(1);
+#else
         step();
+#endif
 #if STEPS == 0 && !defined(REFERENCE_POLL)
         if(cpu.pc==0x82130d90 && cpu.opcode==0x409affec)idle_display_poll();
 #endif

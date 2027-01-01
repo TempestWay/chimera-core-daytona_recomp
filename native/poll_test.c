@@ -8,6 +8,17 @@ static void simulate(unsigned cycles){
     for(unsigned i=0;i<cycles;i++){cpu.ticks++;cpu.slice++;step();}
 }
 static int test_resolve(void){
+    uint32_t group[82]={0};
+    for(unsigned i=0;i<256;i++){
+        group[0]=i*0x01010101u;group[1]=0xff00ff00;
+        group[80]=i*0x89abcdefu;group[81]=0xffffffffu;
+        uint32_t c=resolve_four(group);
+        for(unsigned j=0;j<32;j+=8){
+            unsigned sum=2;
+            for(unsigned k=0;k<4;k++)sum+=(group[(k&1)+80*(k>>1)]>>j)&255;
+            if(((c>>j)&255)!=sum/4)return 0;
+        }
+    }
     // Cover clipped rows and both channel orders across 32- and 80-pixel
     // tile boundaries. Compare every lane against the scalar calculation.
     const unsigned width=1920;
@@ -55,6 +66,22 @@ static int test_mesh(void){
         if(col!=(inside?0xff0000ffu:0) || z!=(inside?0x40000055:0xffffff55))return 0;
     }
     return 1;
+}
+static int test_tint(void){
+    uint8_t texels[]={2,255},palette[]={20,40,60,255};
+    Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x36,
+            .right=1,.bottom=1,.pitch=32,.width=1,.height=1,
+            .texels=texels,.palette=palette};
+    MeshVertex a={.w=1,.z=0.5f,.red=40,.green=80,.blue=120},b=a,c=a;
+    b.x=c.y=2;
+    video.length[1]=39;video.reg[0x47fd]=0x3f000000;
+    uint32_t *d=edram+sample_index(32,160,0,0);
+    uint32_t *o=edram+sample_index(20,160,0,0);
+    d[0]=0;d[1]=d[80]=d[81]=0xffffff55;
+    o[0]=o[1]=o[80]=o[81]=0;
+    mesh_triangle(&m,a,b,c);
+    video.length[1]=18;video.reg[0x47fd]=0;
+    return !o[0] && o[1]==0xff0f0702 && o[80]==o[1] && o[81]==o[1];
 }
 static int test_vectors(void){
     uint8_t (*v)[16]=cpu.threads[cpu.active].vr;
@@ -171,6 +198,7 @@ static int test_dual(void){
 static void test(void){
     if(!test_vectors()){cpu.fault=115;return;}
     if(!test_mesh()){cpu.fault=114;return;}
+    if(!test_tint()){cpu.fault=120;return;}
     if(!test_resolve()){cpu.fault=110;return;}
     if(!test_menu_tile()){cpu.fault=116;return;}
     if(!test_dual()){cpu.fault=117;return;}

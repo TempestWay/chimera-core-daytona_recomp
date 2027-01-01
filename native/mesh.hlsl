@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// One thread owns the four eDRAM samples of a pixel. Lists are in draw order.
+RWByteAddressBuffer data : register(u0);
+uint coord(float f,uint size,uint mode){
+    if(mode!=2){
+        int i=(int)floor(f);f-=i;
+        if((mode&1)&&(i&1))f=1-f;
+    }
+    return min((uint)(saturate(f)*size),size-1);
+}
+uint tiled(uint x,uint y,uint pitch,uint bytes){
+    uint tile=(y/32)*(pitch/32)+x/32;
+    uint lane=((x&7)+(y&14)*4)*bytes;
+    uint sub=(lane&15)+((lane&~15u)*2)+(y%2)*16;
+    return (bytes==2?(tile/2)*4096+(tile&1)*1024:tile*4096)+(y&16)*128+
+        (sub&448)*4+(((x/8)+(y&8)/4)&3)*64+(sub&63);
+}
+uint at(uint base,uint pitch,uint x,uint y){
+    return (((base+(y/16)*((pitch+79)/80)+x/80)&2047)*1280+(y%16)*80+x%80)*4;
+}
+[numthreads(16,16,1)]
+void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
+    uint node=data.Load(10485760+4*(tile.y*120+tile.x));
+    while(node){
+        uint t=data.Load(node);node=data.Load(node+4);
+        uint4 rect=data.Load4(t+120);
+        if(any(id.xy<rect.xy)||any(id.xy>=rect.zw))continue;
+        float4 a=asfloat(data.Load4(t)),b=asfloat(data.Load4(t+40)),c=asfloat(data.Load4(t+80));
+        precise float2 d=b.xy-a.xy,e=c.xy-a.xy,p=float2(id.xy)+0.5-a.xy;
+        precise float inv=asfloat(data.Load(t+136));
+        precise float wb=(p.x*e.y-p.y*e.x)*inv,wc=(p.y*d.x-p.x*d.y)*inv,wa=1-wb-wc;
+        if(min(wa,min(wb,wc))<0)continue;
+        precise float dep=wa*a.z+wb*b.z+wc*c.z,iw=wa*a.w+wb*b.w+wc*c.w;
+        if(iw<=0||dep<0||dep>1)continue;
+        uint z=dep>=1?0xffffff:(uint)(dep*16777215.0+0.5);
+        uint4 info=data.Load4(t+140);
+        uint x=id.x*2,y=id.y*2;
+        uint za=at(info.y,info.z,x,y),outpos=at(info.x,info.z,x,y);
+        uint4 old=uint4(data.Load2(za),data.Load2(za+320));
+        uint4 zz=old>>8;
+        uint f=(info.w>>4)&7;
+        bool4 pass=true;
+        if(info.w&2){
+            if(f==0)pass=false;
+            if(f==1)pass=z<zz;
+            if(f==2)pass=z==zz;
+            if(f==3)pass=z<=zz;
+            if(f==4)pass=z>zz;
+            if(f==5)pass=z!=zz;
+            if(f==6)pass=z>=zz;
+        }
+        if(!any(pass))continue;
+        precise float3 w=float3(wa,wb,wc)*(float3(a.w,b.w,c.w)/iw);
+        precise float3 color=w.x*asfloat(data.Load3(t+28))+w.y*asfloat(data.Load3(t+68))+w.z*asfloat(data.Load3(t+108));
+        uint4 tex=data.Load4(t+156);
+        if(tex.x){
+            precise float3 uv=w.x*asfloat(data.Load3(t+16))+w.y*asfloat(data.Load3(t+56))+w.z*asfloat(data.Load3(t+96));
+            uint mode=data.Load(t+176);
+            uint u=coord(uv.x,tex.z,(mode>>10)&7),v=coord(uv.y,tex.w,(mode>>13)&7);
+            uint addr=tex.x+tiled(u,v,data.Load(t+172),2);
+            uint q=(data.Load(addr&~3u)>>((addr&2)*8))&65535;
+            if(q<256)continue;
+            uint row=min((uint)(saturate(uv.z)*1024),1023);
+            uint pal=data.Load(tex.y+tiled((q&255)>>2,row,64,4));
+            uint3 cols=(uint3(pal,pal>>8,pal>>16)&255)+(q&255);
+            color=data.Load(t+184)?float3((cols+1)>>1):float3(cols)*color*asfloat(data.Load(t+180));
+        }
+        uint3 rgb=(uint3)clamp(color+0.5,0,255);
+        uint px=rgb.x|(rgb.y<<8)|(rgb.z<<16)|0xff000000;
+        uint4 dst=px;
+        if(!all(pass))dst=pass?dst:uint4(data.Load2(outpos),data.Load2(outpos+320));
+        data.Store2(outpos,dst.xy);data.Store2(outpos+320,dst.zw);
+        if(info.w&4){
+            uint4 nz=pass?((z<<8)|(old&255)):old;
+            data.Store2(za,nz.xy);data.Store2(za+320,nz.zw);
+        }
+    }
+}

@@ -50,3 +50,20 @@ Defina `$Package` com o caminho local do pacote LIVE. O teste acima repete os ú
 No teste interativo de 12/12, salvei branches nos quadros 3649 e 3679. Depois de fechar o Chimera, reabri o projeto em File > Recent Projects e carreguei o primeiro branch. A reprodução voltou a mostrar 264 km/h junto ao muro no quadro 3679. Em um teste independente com o core interativo, os 170 avanços após o estado salvo no índice 3699 reproduziram o conteúdo do estado, CPU, GPU, imagem, áudio e contadores de mídia da execução contínua. Isso cobre um trecho da primeira volta. O manifesto mantém `deterministic=false` até haver cobertura mais ampla.
 
 Para reproduzir a demonstração da curva, mantenha as entradas neutras após o índice 2260. A versão anterior falhava no índice 2701 ao exigir uma textura em uma passagem que usa apenas as cores dos vértices. A versão corrigida avançou até o índice 2743 sem falha.
+
+## Vulkan experimental no Chimera 12/12
+
+O pacote compilado com `-Vulkan` oferece `vulkan-hw` e `software` na configuração do projeto. Mantenha um projeto por modo. Uma atualização do core pode invalidar estados anteriores. Para comparar versões, preserve o projeto antigo e importe uma cópia das entradas em um novo projeto.
+
+O caminho Vulkan usa `SetVulkanBridge`, a interface do miniBox com o driver. Não há processo de jogo externo. Um shader de computação processa os triângulos com quatro amostras por pixel. O interpretador PowerPC, a transformação dos vértices, os sprites e a composição continuam na CPU. Cada bloco de triângulos termina antes da leitura da memória gráfica. Após uma restauração, `StateLoaded` invalida o contexto anterior e o core recria os recursos na próxima passagem 3D.
+
+A compilação requer Python 3 e DXC com geração de SPIR-V. Passe caminhos absolutos para os executáveis. A compilação usa o registro Vulkan e o gerador do kit miniBox local.
+
+```powershell
+./native/build.ps1 -Interactive -Vulkan -Python $Python -Dxc $Dxc
+./native/race-test.ps1 -Package $Package -Boot $Boot -Movie $Movie -Core ./build/native/daytona_recomp.chimeraCore -Resume 4500 -End 4676 -Vulkan
+```
+
+Use um arquivo de texto com uma linha de entrada do Chimera por quadro em `$Movie`. O intervalo começa após 4500 avanços e termina após 4676. A segunda execução começa em outro processo do Chimera. O teste compara até 60 imagens finais, CPU, GPU, áudio, controle, mídia, escalonador e o conteúdo comprimido do estado, excluindo o rótulo relativo de quadro. Omita `-Vulkan` para testar em software.
+
+Na RTX 4060 Ti, a repetição dos mesmos 176 quadros levou 56,99 s em software e 93,71 s em Vulkan, incluindo a abertura e a restauração pelo runner. O tempo varia conforme a máquina. O custo de sincronização com a CPU ainda limita o modo Vulkan. Os estados finais coincidiram com os respectivos testes contínuos em cada modo. Isso não garante determinismo entre drivers ou em outros trechos do jogo.

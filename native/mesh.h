@@ -28,6 +28,9 @@ static unsigned tex_coord(float f,unsigned size,unsigned clamp){
     if((clamp&1) && (n&1))f=1-f;
     return mesh_bound(f*size,0,size-1);
 }
+#ifdef DAYTONA_VULKAN
+#include "vk_mesh.h"
+#endif
 static void mesh_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c){
     float dx=b.x-a.x,dy=b.y-a.y,ex=c.x-a.x,ey=c.y-a.y;
     float det=dx*ey-dy*ex;
@@ -43,6 +46,17 @@ static void mesh_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c){
     float scale=1/det;
     unsigned sx=m->msaa==2?2:1,sy=m->msaa?2:1,pitch=m->surf*sx;
     const uint32_t *reg=video.reg;
+    float k=component(reg[0x47fd]);
+    int white=k==0.5f && a.red==255 && a.green==255 && a.blue==255 &&
+        b.red==255 && b.green==255 && b.blue==255 &&
+        c.red==255 && c.green==255 && c.blue==255;
+#ifdef DAYTONA_VULKAN
+    if(vkready && m->msaa==2){
+        if(!vk_triangle(m,a,b,c,l,t,r,end,scale,white))cpu.fault=12;
+        return;
+    }
+    if(!vk_flush()){cpu.fault=12;return;}
+#endif
     for(int y=t;y<end;y++)for(int x=l;x<r;x++){
         float px=x+0.5f-a.x,py=y+0.5f-a.y;
         float wb=(px*ey-py*ex)*scale,wc=(py*dx-px*dy)*scale,wa=1-wb-wc;
@@ -52,6 +66,16 @@ static void mesh_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c){
         float depth=wa*a.z+wb*b.z+wc*c.z;
         if(!(depth>=0 && depth<=1))continue;
         unsigned z=depth>=1?0xffffff:(unsigned)(depth*16777215.0f+0.5f);
+        // Fast path for the common LESS_EQUAL pass. A 2x2 sample group
+        // always fits in one eDRAM tile. Test depth before texture reads.
+        uint32_t *depth4=0;
+        if(m->msaa==2 && (m->control&0x76)==0x36){
+            uint32_t *p=edram+sample_index(m->depth,pitch,2*x,2*y);
+            if(p[0]==p[1] && p[0]==p[80] && p[0]==p[81]){
+                if(z>(p[0]>>8))continue;
+                depth4=p;
+            }
+        }
         wa*=a.w/inv;wb*=b.w/inv;wc*=c.w/inv;
         uint32_t rgb;
         if(video.length[1]==18){
@@ -66,7 +90,25 @@ static void mesh_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c){
             if(!q[1])continue;
             unsigned row=mesh_bound((wa*a.row+wb*b.row+wc*c.row)*1024,0,1023);
             uint8_t *color=m->palette+tiled32(q[0]>>2,row,64);
-            rgb=color[0]|(color[1]<<8)|(color[2]<<16)|0xff000000u;
+            // Texture 0 replicates intensity in RGB. Combine with the
+            // palette fetch before applying the interpolated vertex tint.
+            if(white){
+                unsigned n=q[0]+1;
+                rgb=((color[0]+n)>>1)|(((color[1]+n)>>1)<<8)|
+                    (((color[2]+n)>>1)<<16)|0xff000000u;
+            }else{
+                float scale=k/255.0f;
+                unsigned red=mesh_bound((color[0]+q[0])*(wa*a.red+wb*b.red+wc*c.red)*scale+0.5f,0,255);
+                unsigned green=mesh_bound((color[1]+q[0])*(wa*a.green+wb*b.green+wc*c.green)*scale+0.5f,0,255);
+                unsigned blue=mesh_bound((color[2]+q[0])*(wa*a.blue+wb*b.blue+wc*c.blue)*scale+0.5f,0,255);
+                rgb=red|(green<<8)|(blue<<16)|0xff000000u;
+            }
+        }
+        if(depth4){
+            uint32_t *out=edram+sample_index(m->base,pitch,2*x,2*y);
+            depth4[0]=depth4[1]=depth4[80]=depth4[81]=(z<<8)|(depth4[0]&255);
+            out[0]=out[1]=out[80]=out[81]=rgb;
+            continue;
         }
         for(unsigned j=0;j<sy;j++)for(unsigned i=0;i<sx;i++){
             unsigned at=sample_index(m->depth,pitch,sx*x+i,sy*y+j);
