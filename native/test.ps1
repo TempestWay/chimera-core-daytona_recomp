@@ -1,8 +1,18 @@
 param([Parameter(Mandatory)][string]$Package,[switch]$InstructionBatches,
-      [ValidateRange(0,100000)][int]$ReplayTo=0)
+      [ValidateRange(0,100000)][int]$ReplayTo=0,[string]$Movie)
 if($ReplayTo -and ($InstructionBatches -or $ReplayTo -lt 2)){
     throw 'ReplayTo needs at least two advances on the frame clock'
 }
+if($Movie){
+    if(!$ReplayTo){throw 'Use -Movie with -ReplayTo'}
+    $frames=@(Get-Content -LiteralPath $Movie -ErrorAction Stop)
+    if($frames.Count -lt $ReplayTo){throw 'Movie ends before the requested frame'}
+    $frames=$frames[0..($ReplayTo-1)]
+    foreach($line in $frames){
+        if($line -notmatch '^\|\| *-?[0-9]+,[A-Za-z.]{14}\|$'){throw 'Expected one Chimera P1 movie row per frame'}
+    }
+}
+$Package=(Resolve-Path -LiteralPath $Package).Path
 $files=Split-Path -LiteralPath $Package
 $ErrorActionPreference='Stop'
 $PSNativeCommandUseErrorActionPreference=$true
@@ -28,12 +38,13 @@ Push-Location $work
 try {
     if((Get-FileHash "$dir/boot.img").Hash -ne 'BE2948416C6B68680C545229F53ED69DA85875456EF8BE579F8D2CE9AC4C646A'){throw 'Unexpected local CPU fixture'}
     $neutral='||    0,..............|'
-    @($neutral)*[Math]::Max($last,$ReplayTo)|Set-Content -Encoding ascii neutral.txt
-    & $run --new-project boot.chimeraProject $core --file "xbla=$Package" --file "boot=$dir/boot.img" --movie neutral.txt
+    if(!$Movie){$frames=@($neutral)*[Math]::Max($last,$ReplayTo)}
+    $frames|Set-Content -Encoding ascii movie.txt
+    & $run --new-project boot.chimeraProject $core --file "xbla=$Package" --file "boot=$dir/boot.img" --movie movie.txt
     $results=@{}
     $domains='CPU','State','GPU','Video','Audio','Media'
-    function Invoke-Boot([string]$name,[int]$steps,[string[]]$extra=@()){
-        & $run --project boot.chimeraProject $core --files $dir --files $files --frames $steps --dump CPU=$name.cpu --dump GPU=$name.gpu --dump Audio=$name.audio --dump Media=$name.media --screenshot "$($steps-1)=$name.tga" --save-state-file "$($steps-1)=$name.state" @extra | Out-Host
+    function Invoke-Boot([string]$name,[int]$steps,[string[]]$extra=@(),[string]$project="boot.chimeraProject"){
+        & $run --project $project $core --files $dir --files $files --frames $steps --dump CPU=$name.cpu --dump GPU=$name.gpu --dump Audio=$name.audio --dump Media=$name.media --screenshot "$($steps-1)=$name.tga" --save-state-file "$($steps-1)=$name.state" @extra | Out-Host
         $data=[IO.File]::ReadAllBytes("$work/$name.cpu")
         $results["$name.CPU"]=(Get-FileHash "$work/$name.cpu").Hash
         $results["$name.Video"]=(Get-FileHash "$work/$name.tga").Hash
@@ -66,12 +77,14 @@ try {
         }
     }
     if($ReplayTo){
-        # Record the checkpoint during the uninterrupted run. The movie is
-        # neutral throughout, so the replay can start at movie offset zero.
+        # Record the checkpoint during the uninterrupted run. The runner
+        # reads movie row zero on a new invocation even with --state-file.
         $distance=[Math]::Min(150,[int][Math]::Floor($ReplayTo/2))
         $checkpoint=$ReplayTo-$distance
         $cold=Invoke-Boot baseline $ReplayTo @('--save-state-file',"$($checkpoint-1)=checkpoint.state")
-        $continued=Invoke-Boot continued $distance @('--state-file','checkpoint.state')
+        $frames[$checkpoint..($ReplayTo-1)]|Set-Content -Encoding ascii tail.txt
+        & $run --new-project tail.chimeraProject $core --file "xbla=$Package" --file "boot=$dir/boot.img" --movie tail.txt
+        $continued=Invoke-Boot continued $distance @('--state-file','checkpoint.state') 'tail.chimeraProject'
         $results|ConvertTo-Json|Set-Content hashes.json
         if(!$cold -or $continued -ne $cold){throw 'Instruction count changed after load'}
         Compare-Domains baseline continued
@@ -126,7 +139,7 @@ try {
     $results|ConvertTo-Json|Set-Content hashes.json
     if(!$InstructionBatches){
         & "$PSScriptRoot/build.ps1" -PollTest
-        & $run --new-project poll.chimeraProject "$dir/poll_test.chimeraCore" --file "xbla=$Package" --file "boot=$dir/boot.img" --movie neutral.txt
+        & $run --new-project poll.chimeraProject "$dir/poll_test.chimeraCore" --file "xbla=$Package" --file "boot=$dir/boot.img" --movie movie.txt
         & $run --project poll.chimeraProject "$dir/poll_test.chimeraCore" --files $dir --files $files --frames 1 --dump CPU=poll.cpu
         $poll=[IO.File]::ReadAllBytes("$work/poll.cpu")
         if($poll[4] -or [BitConverter]::ToUInt64($poll,16) -ne 4016){throw "Poll/notification test failed ($($poll[4]))"}
