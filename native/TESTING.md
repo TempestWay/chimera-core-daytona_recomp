@@ -2,7 +2,7 @@
 
 Não ofereço suporte nem me responsabilizo pelo uso do código.
 
-**Em desenvolvimento. O jogo ainda não é jogável no core nativo.**
+**Experimental. A corrida Beginner inicia no core nativo. A execução ainda é lenta e há falhas de iluminação, geometria e texturas.**
 
 O projeto anterior com bridge foi descontinuado. A tela do menu podia reaparecer por um quadro e a partida prosseguia da posição anterior. Os arquivos antigos permanecem para referência. Não instale o core antigo nem substitua a libchimera.dll.
 
@@ -28,4 +28,25 @@ Execute `./native/build.ps1 -Interactive` para gerar `build/native/daytona_recom
 
 Em Config > Controllers, associe os botões de P1 e o eixo LX e salve. No TAStudio, crie um branch no quadro 194 durante a transição da SEGA, avance até CRIWARE e carregue o branch. Avance um quadro e confira se a transição continua. Salve o projeto, feche o Chimera, reabra pelos projetos recentes e carregue o branch novamente. Este teste cobre apenas a abertura.
 
-Os primeiros blocos de áudio ainda são silenciosos. O teste padrão cobre a abertura dos arquivos gráficos comprimidos, a leitura de mídia, o aparecimento do primeiro logotipo e a manutenção dos botões e da direção ao carregar um estado. P1 usa um perfil local fixo chamado Player 1. Os contextos do jogador permanecem no estado do miniBox. O core não acessa uma conta Xbox real. O perfil emulado não tem licenças de compra verificadas nem dispositivo de gravação de conteúdo XBLA. A máscara de licenças é zero. O SaveState do Chimera guarda o estado da emulação, inclusive os contextos locais de P1. Os arquivos de progresso gerados pelo jogo exigem suporte separado. A GPU interpreta um subconjunto dos comandos de cópia, limpeza, sprites e quadriláteros 3D. O renderizador reconhece dois formatos de shader do jogo e usa amostragem por vizinho mais próximo. A cobertura é aproximada pelo centro do pixel, mesmo em superfícies com várias amostras. Os testes incluem recorte, profundidade, disposição de texturas de 16 bits e cópias de superfície de 32 bits. Não há validação de teclado, controle físico ou determinismo no TAStudio em corrida. Mantenha imagens, estados, código gerado e arquivos do jogo fora do Git.
+Os primeiros blocos de áudio ainda são silenciosos. O teste padrão cobre a abertura dos arquivos gráficos comprimidos, a leitura de mídia, o aparecimento do primeiro logotipo e a manutenção dos botões e da direção ao carregar um estado. P1 usa um perfil local fixo chamado Player 1. Os contextos do jogador permanecem no estado do miniBox. O core não acessa uma conta Xbox real. O perfil emulado não tem licenças de compra verificadas nem dispositivo de gravação de conteúdo XBLA. A máscara de licenças é zero. O SaveState do Chimera guarda o estado da emulação, inclusive os contextos locais de P1. Os arquivos de progresso gerados pelo jogo exigem suporte separado. A GPU interpreta um subconjunto dos comandos de cópia, limpeza, sprites e quadriláteros 3D. O renderizador reconhece alguns formatos de shader do jogo e usa amostragem por vizinho mais próximo. A cobertura é aproximada pelo centro do pixel, mesmo em superfícies com várias amostras. Os testes incluem recorte, profundidade, disposição de texturas de 16 bits e cópias de superfície de 32 bits. Ainda falta validar o teclado e o controle físico durante a corrida. Mantenha imagens, estados, código gerado e arquivos do jogo fora do Git.
+
+## Reprodução na pista Beginner
+
+O teste usa o pacote World em modo de avaliação, com P1 local e câmbio automático. Os índices começam em zero. Para gerar as entradas no diretório do repositório, use PowerShell 7.
+
+```powershell
+$movie = for ($i=0; $i -lt 3870; $i++) {
+    if ($i -ge 2212 -and $i -le 2221) { '||    0,..........S...|' }
+    elseif ($i -ge 2950) { '||    0,.............R|' }
+    elseif ($i -ge 2240 -and $i%60 -lt 9) { '||    0,....A.........|' }
+    else { '||    0,..............|' }
+}
+$movie | Set-Content -Encoding ascii build/native/beginner.txt
+./native/test.ps1 -Package $Package -Movie build/native/beginner.txt -ReplayTo 3870
+```
+
+Defina `$Package` com o caminho local do pacote LIVE. O teste acima repete os últimos 150 avanços em outro processo do Chimera. Uma divergência ou falha do interpretador invalida o resultado.
+
+No teste interativo de 12/12, salvei branches nos quadros 3649 e 3679. Depois de fechar o Chimera, reabri o projeto em File > Recent Projects e carreguei o primeiro branch. A reprodução voltou a mostrar 264 km/h junto ao muro no quadro 3679. Em um teste independente com o core interativo, os 170 avanços após o estado salvo no índice 3699 reproduziram o conteúdo do estado, CPU, GPU, imagem, áudio e contadores de mídia da execução contínua. Isso cobre um trecho da primeira volta. O manifesto mantém `deterministic=false` até haver cobertura mais ampla.
+
+Para reproduzir a demonstração da curva, mantenha as entradas neutras após o índice 2260. A versão anterior falhava no índice 2701 ao exigir uma textura em uma passagem que usa apenas as cores dos vértices. A versão corrigida avançou até o índice 2743 sem falha.

@@ -244,7 +244,7 @@ static int sprite_strip(unsigned vertices){
               video.shader[0][9]==0x05f82000 && video.shader[0][12]==0x05e80000;
     if((!solid && (video.length[0]!=39 || video.length[1]!=15 ||
        (!bgra && !compressed) || w>pitch)) || !screen ||
-       msaa>2 || (r[0x2201]!=0x1000706 && r[0x2201]!=0x1000708) || (r[0x2200]&3) ||
+       msaa>2 || (r[0x2201]!=0x1000706 && r[0x2201]!=0x1000708 && r[0x2201]!=0x1000106) || (r[0x2200]&3) ||
        (r[0x2104]&15)!=15 || screen>1920)return 0;
     unsigned blocks=tiled?((pitch+127)/128)*32:pitch/4;
     unsigned rows=tiled?((h+127)/128)*32:(h+3)/4;
@@ -333,13 +333,14 @@ static int sprite_strip(unsigned vertices){
                 // Shade once per pixel and blend against each covered sample.
                 for(unsigned dy=0;dy<sy;dy++)for(unsigned dx=0;dx<sx;dx++){
                     unsigned at=sample_index(r[0x2001]&2047,screen*sx,i*sx+dx,j*sy+dy);
-                    if(!dst_alpha && alpha==255 && tint==0xffffffffu){edram[at]=c;continue;}
+                    if(r[0x2201]==0x1000706 && alpha==255 && tint==0xffffffffu){edram[at]=c;continue;}
                     unsigned factor=dst_alpha?edram[at]>>24:alpha;
                     uint32_t out=alpha<<24;
                     for(unsigned k=0;k<3;k++){
                         unsigned f=(((c>>(k*8))&255)*((tint>>(16-k*8))&255)+127)/255;
                         unsigned bg=(edram[at]>>(k*8))&255;
-                        unsigned c8=(factor*f+(255-alpha)*bg+127)/255;
+                        unsigned dst=r[0x2201]==0x1000106?255:255-alpha;
+                        unsigned c8=(factor*f+dst*bg+127)/255;
                         out|=(c8>255?255:c8)<<(k*8);
                     }
                     edram[at]=out;
@@ -440,6 +441,7 @@ static int gpu_reg(unsigned idx,uint32_t value){
     return 1;
 }
 #include "mesh.h"
+#include "dual.h"
 static uint32_t commands[16384];
 static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budget){
     if(depth>4 || words>*budget || (base&3))return 0;
@@ -524,7 +526,8 @@ static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budg
                 unsigned draw=a[pos],mode=video.reg[0x2208]&7;
                 // No surface, zero color write masks, depth and stencil disabled.
                 // Restrict this to the single-point startup draw without memory exports.
-                if(mode==4 && (draw&65535)==0x86 && sprite_strip(draw>>16))break;
+                if(mode==4 && (draw&65535)==0x86 &&
+                   (sprite_strip(draw>>16) || dual_strip(draw>>16)))break;
                 if(mode==4 && draw==0x4008d && texture_blit())break;
                 if(mode==4 && (draw&65535)==0x8d && mesh_quads(draw>>16))break;
                 if(mode==6 && draw==0x30088 && resolve_color())break;

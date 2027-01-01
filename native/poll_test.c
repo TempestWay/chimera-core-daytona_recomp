@@ -134,15 +134,53 @@ static int test_menu_tile(void){
     if(!sprite_strip(4))return 0;
     for(unsigned i=0;i<4;i++)
         if(edram[sample_index(0,160,i&1,i>>1)]!=0x402030ff)return 0;
+    r[0x2201]=0x1000106;
+    if(!sprite_strip(4))return 0;
+    if(edram[0]!=0x403030ff)return 0;
     cpu.ticks=0;
     return 1;
 }
+static int test_dual(void){
+    uint32_t *r=video.reg;
+    video.length[0]=45;video.length[1]=24;
+    video.shader[0][20]=2;
+    r[0x2000]=80;r[0x2080]=0;r[0x2081]=0;r[0x2082]=(2<<16)|2;
+    r[0x2201]=0x1000706;
+    r[0x48ae]=PHYS+80;r[0x48ac]=PHYS+112;
+    for(unsigned i=0;i<4;i++){
+        store_be(physical+i*12,(i&2)?0x40000000:0);
+        store_be(physical+i*12+4,(i&1)?0x40000000:0);
+        store_be(physical+64+4*i,0xffffffff);
+        store_be(physical+112+8*i,0x3f400000);store_be(physical+116+8*i,0);
+    }
+    for(unsigned i=0;i<2;i++){
+        unsigned off=0x1000+0x1000*i;
+        r[0x4800+6*i]=0x400000;r[0x4801+6*i]=(PHYS+off)|20;
+        r[0x4802+6*i]=7;r[0x4803+6*i]=0xd10;
+        for(unsigned j=0;j<32;j++)physical[off+j]=0;
+        if(i)off+=16;
+        physical[off]=255;
+        physical[off+8]=i?0:255;physical[off+9]=i?248:255;
+    }
+    for(unsigned i=0;i<4;i++)edram[sample_index(0,80,i&1,i>>1)]=0;
+    if(!dual_strip(4))return 0;
+    for(unsigned i=0;i<4;i++)if(edram[sample_index(0,80,i&1,i>>1)]!=0xff0000ff)return 0;
+    r[0x48ac]=0;cpu.ticks=0;
+    return !dual_strip(4);
+}
 static void test(void){
-
     if(!test_vectors()){cpu.fault=115;return;}
     if(!test_mesh()){cpu.fault=114;return;}
     if(!test_resolve()){cpu.fault=110;return;}
     if(!test_menu_tile()){cpu.fault=116;return;}
+    if(!test_dual()){cpu.fault=117;return;}
+    // Color-only meshes may inherit unrelated texture slots from UI draws.
+    // A textured mesh must reject the same descriptors.
+    video.length[0]=63;video.length[1]=18;video.shader[0][11]=9;
+    if(!mesh_quads(4)){cpu.fault=118;return;}
+    video.length[1]=39;
+    if(mesh_quads(4)){cpu.fault=119;return;}
+    cpu.ticks=0;
     cpu.pc=0x82130d90;cpu.msr|=0x8000;cpu.r[30]=BASE+0x55815c;
     cpu.r[1]=STACK+4096;cpu.physical_used=0x5000;
     store_be(image+0x55815c,0xa1000000);

@@ -88,9 +88,11 @@ static MeshVertex mesh_lerp(MeshVertex a,MeshVertex b,float k){
 }
 static int mesh_quads(unsigned count){
     const uint32_t *r=video.reg,*tex=r+0x4800;
-    if(!count || (count&3) || video.length[0]!=63 || (video.length[1]!=39 && video.length[1]!=18) ||
-       (tex[1]&255)!=10 || !(tex[0]>>31) || (tex[7]&255)!=6 ||
-       (tex[8]&0x3ffffff)!=0x7fe03f || ((tex[6]>>22)&511)!=2 ||
+    // The color-only pixel shader never reads either texture descriptor.
+    int textured=video.length[1]==39;
+    if(!count || (count&3) || video.length[0]!=63 || (!textured && video.length[1]!=18) ||
+       (textured && ((tex[1]&255)!=10 || !(tex[0]>>31) || (tex[7]&255)!=6 ||
+       (tex[8]&0x3ffffff)!=0x7fe03f || ((tex[6]>>22)&511)!=2)) ||
        (video.shader[0][11]&255)!=9 || (r[0x2104]&15)!=15)return 0;
     Mesh m={0};
     m.surf=r[0x2000]&16383;m.msaa=(r[0x2000]>>16)&3;
@@ -99,15 +101,18 @@ static int mesh_quads(unsigned count){
     m.pitch=((tex[0]>>22)&511)*32;m.rows=(m.height+31)&~31u;
     m.left=r[0x2081]&16383;m.top=(r[0x2081]>>16)&16383;
     m.right=r[0x2082]&16383;m.bottom=(r[0x2082]>>16)&16383;
-    if(m.width>m.pitch || m.surf>1920 || m.msaa>2 || m.right>(int)m.surf ||
+    if((textured && m.width>m.pitch) || m.surf>1920 || m.msaa>2 || m.right>(int)m.surf ||
        m.bottom>1080 || !m.surf)return 0;
-    m.texels=gpu_ptr(tex[1]&~4095u,(m.pitch*m.rows*2+4095)&~4095u);
-    m.palette=gpu_ptr(tex[7]&~4095u,64*1024*4);
+    if(textured){
+        m.texels=gpu_ptr(tex[1]&~4095u,(m.pitch*m.rows*2+4095)&~4095u);
+        m.palette=gpu_ptr(tex[7]&~4095u,64*1024*4);
+        if(!m.texels || !m.palette)return 0;
+    }
     unsigned first=r[0x2102]&0xffffff;
     uint32_t address=r[0x48be]&~3u;
     if(first>(UINT32_MAX-address)/36)return 0;
     uint8_t *p=gpu_ptr(address+first*36,count*36);
-    if(!m.texels || !m.palette || !p)return 0;
+    if(!p)return 0;
     int ox=(int32_t)(r[0x2080]<<17)>>17,oy=(int32_t)(r[0x2080]<<1)>>17;
     m.left=clip_edge(m.left,ox);m.right=clip_edge(m.right,ox);
     m.top=clip_edge(m.top,oy);m.bottom=clip_edge(m.bottom,oy);

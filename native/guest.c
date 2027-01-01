@@ -160,6 +160,9 @@ __attribute__((target("sse4.1"))) static void step(void){
     unsigned op=w>>26,d=w>>21&31,a=w>>16&31,b=w>>11&31,xo=w>>1&1023;
     uint64_t *r=cpu.r,ra=a?r[a]:0;
     int64_t imm=(int16_t)w;
+    // Only import stubs can call kernel services. Ordinary instructions
+    // need no import dispatch, even for a guest spinning on a status word.
+    if(pc<0x824fe82c)goto decode;
     if(pc==0x824feebc || pc==0x824feeec){
         uint32_t len=(uint32_t)r[4]&~3u,match=0;
         if(len){
@@ -764,6 +767,7 @@ __attribute__((target("sse4.1"))) static void step(void){
         store_be(out,address);r[3]=address?0:0xc000007a;
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
+decode:
     switch(op){
     case 4:{
         uint8_t (*vr)[16]=cpu.threads[cpu.active].vr;
