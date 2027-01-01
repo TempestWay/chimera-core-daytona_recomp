@@ -90,6 +90,17 @@ static unsigned tiled32(unsigned x,unsigned y,unsigned pitch){
     unsigned sub=(lane&15)+((lane&~15u)*2)+(y%2)*16;
     return tile*4096+(y&16)*128+(sub&448)*4+(((x/8)+(y&8)/4)&3)*64+(sub&63);
 }
+// Average a 2x2 block before decimating the 1080p scanout. Even x and y
+// keep both pairs within a tile, with the odd row 16 bytes farther on.
+static uint32_t scanout_box(const uint8_t *p,unsigned stride){
+    uint32_t a,b,c,d;
+    __builtin_memcpy(&a,p,4);__builtin_memcpy(&b,p+4,4);
+    __builtin_memcpy(&c,p+stride,4);__builtin_memcpy(&d,p+stride+4,4);
+    unsigned mask=0xff00ff;
+    unsigned rb=(a&mask)+(b&mask)+(c&mask)+(d&mask)+0x20002;
+    unsigned g=(a&0xff00)+(b&0xff00)+(c&0xff00)+(d&0xff00)+0x200;
+    return ((rb>>2)&mask)|((g>>2)&0xff00);
+}
 static int present(unsigned address,unsigned w,unsigned h){
     uint32_t *fetch=video.reg+0x4800;
     unsigned pitch=((fetch[0]>>22)&511)*32;
@@ -103,6 +114,7 @@ static int present(unsigned address,unsigned w,unsigned h){
         uint8_t *p=src+off;
         // The scanout surface stores blue in the least significant byte.
         uint32_t rgb=(p[2]<<16)|(p[1]<<8)|p[0];
+        if(w==2*WIDTH && h==2*HEIGHT)rgb=scanout_box(p,(fetch[0]>>31)?16:4*pitch);
         pixels[y*WIDTH+x]=0xff000000|rgb;
         colors|=rgb;
     }

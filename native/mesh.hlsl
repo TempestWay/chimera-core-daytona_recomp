@@ -18,6 +18,12 @@ uint tiled(uint x,uint y,uint pitch,uint bytes){
 uint at(uint base,uint pitch,uint x,uint y){
     return (((base+(y/16)*((pitch+79)/80)+x/80)&2047)*1280+(y%16)*80+x%80)*4;
 }
+uint4 blendSamples(uint3 rgb,uint4 bg,uint alpha){
+    uint4 result=alpha<<24;
+    for(uint k=0;k<3;k++)
+        result|=((rgb[k]*alpha+((bg>>(8*k))&255)*(255-alpha)+127)/255)<<(8*k);
+    return result;
+}
 [numthreads(16,16,1)]
 void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
     uint node=data.Load(10485760+4*(tile.y*120+tile.x));
@@ -57,6 +63,7 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
         if(!any(pass))continue;
         precise float3 w=float3(wa,wb,wc)*(float3(a.w,b.w,c.w)/iw);
         precise float3 color=w.x*asfloat(data.Load3(t+28))+w.y*asfloat(data.Load3(t+68))+w.z*asfloat(data.Load3(t+108));
+        uint flags=data.Load(t+184);
         uint4 tex=data.Load4(t+156);
         if(tex.x){
             precise float3 uv=w.x*asfloat(data.Load3(t+16))+w.y*asfloat(data.Load3(t+56))+w.z*asfloat(data.Load3(t+96));
@@ -68,7 +75,7 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
             uint row=min((uint)(saturate(uv.z)*1024),1023);
             uint pal=data.Load(tex.y+tiled((q&255)>>2,row,64,4));
             uint3 cols=(uint3(pal,pal>>8,pal>>16)&255)+(q&255);
-            color=data.Load(t+184)?float3((cols+1)>>1):float3(cols)*color*asfloat(data.Load(t+180));
+            color=(flags&1)?float3((cols+1)>>1):float3(cols)*color*asfloat(data.Load(t+180));
         }
         uint3 rgb=(uint3)clamp(color+0.5,0,255);
         uint px=rgb.x|(rgb.y<<8)|(rgb.z<<16)|0xff000000;
@@ -78,7 +85,12 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
             continue;
         }
         uint4 dst=px;
-        if(!all(pass))dst=pass?dst:uint4(data.Load2(outpos),data.Load2(outpos+320));
+        uint alpha=flags>>8;
+        if(alpha!=255 || !all(pass)){
+            uint4 bg=uint4(data.Load2(outpos),data.Load2(outpos+320));
+            if(alpha!=255)dst=blendSamples(rgb,bg,alpha);
+            dst=pass?dst:bg;
+        }
         data.Store2(outpos,dst.xy);data.Store2(outpos+320,dst.zw);
         if(info.w&4){
             uint4 nz=pass?((z<<8)|(old&255)):old;

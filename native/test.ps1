@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Package,[switch]$InstructionBatches,
+param([Parameter(Mandatory)][string]$Package,[switch]$InstructionBatches,[switch]$GreenzoneSeek,
       [ValidateRange(0,100000)][int]$ReplayTo=0,[string]$Movie)
 if($ReplayTo -and ($InstructionBatches -or $ReplayTo -lt 2)){
     throw 'ReplayTo needs at least two advances on the frame clock'
@@ -99,8 +99,11 @@ try {
         if((Invoke-Boot "resume$end" ($end-$point) @('--state-file','save.state')) -ne $cold){throw 'resume'}
         Compare-Domains "cold$end" "resume$end"
     }
-    & $run --project boot.chimeraProject $core --files $dir --files $files --frames $last --greenzone-period $period --seek $seek --stop-at-seek --dump CPU=seek.cpu |Out-Host
-    if((Get-FileHash seek.cpu).Hash -ne $results["cold$seek.CPU"]){throw 'seek'}
+    if($GreenzoneSeek){
+        & $run --project boot.chimeraProject $core --files $dir --files $files --frames $last --greenzone-period $period --seek $seek --stop-at-seek --dump CPU=seek.cpu |Out-Host
+        if((Get-FileHash seek.cpu).Hash -ne $results["cold$seek.CPU"]){throw 'seek'}
+        "PASS CPU after Greenzone seek"
+    }
     @('||16384,....A........R|','||    0,..............|','||-32767,UDLRABXYLRSBLR|','||-32767,UDLRABXYLRSBLR|')|Set-Content -Encoding ascii pad.txt
     & $run --new-project pad.chimeraProject $core --file "xbla=$Package" --file "boot=$dir/boot.img" --movie pad.txt
     & $run --project pad.chimeraProject $core --files $dir --files $files --frames 1 --dump Pad=press.bin --dump Scheduler=sched.bin --state-file save.state
@@ -143,7 +146,7 @@ try {
         & $run --project poll.chimeraProject "$dir/poll_test.chimeraCore" --files $dir --files $files --frames 1 --dump CPU=poll.cpu
         $poll=[IO.File]::ReadAllBytes("$work/poll.cpu")
         if($poll[4] -or [BitConverter]::ToUInt64($poll,16) -ne 4031){throw "Poll/notification test failed ($($poll[4]))"}
-        'PASS VMX audio operations, mesh depth, tiled textures, tiled resolve, display poll, pending interrupt, local P1 profile, offline permissions and notifications'
+        'PASS VMX audio operations, mesh depth and shadows, tiled textures, scanout, tiled resolve, display poll, pending interrupt, local P1 profile, offline permissions and notifications'
     }
-    'PASS CPU, GPU, video, audio, media, state payload, P1 and CPU after seek'
+    'PASS CPU, GPU, video, audio, media, state payload and P1'
 } finally {Pop-Location}

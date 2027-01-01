@@ -156,7 +156,21 @@ static int xam_complete(unsigned addr,unsigned result){
     return 1;
 }
 static uint64_t frame_deadline;
+// For ordinary instructions only the PC and counters change the dispatch
+// decision. Stop before a vblank, at the inclusive frame or slice limit,
+// or immediately after an instruction which can advance device time.
+static inline unsigned dispatch_budget(void){
+    if(video.irq_active || video.irq_mask || cpu.slice>=4095 ||
+       cpu.threads[cpu.active].suspended || cpu.ticks>=frame_deadline ||
+       cpu.ticks>=video.next_vblank)return 0;
+    uint64_t left=frame_deadline-cpu.ticks;
+    uint64_t blank=video.next_vblank-cpu.ticks-1;
+    if(left>blank)left=blank;
+    if(left>4095-cpu.slice)left=4095-cpu.slice;
+    return (unsigned)left;
+}
 __attribute__((target("sse4.1"))) static void run_instructions(int batch){
+    unsigned budget=batch?dispatch_budget():0;
 again:;
     uint32_t pc=cpu.pc,next=pc+4;
     if(pc==0x7ffe0200 && audio.worker && audio.worker==cpu.active){audio_return();return;}
@@ -1182,6 +1196,7 @@ decode:
            video.callback && video.pending && cpu.ticks<video.next_vblank){
             uint64_t remaining=video.next_vblank-cpu.ticks;
             cpu.ticks+=remaining<32000?remaining:32000;
+            budget=0;
             break;
         }
         if((xo==0 || xo==32) && (d&1)){
@@ -1402,6 +1417,7 @@ decode:
         if(op==36 && addr==0x7fc86110u){video.irq_data=r[d];break;}
         if(op==36 && addr==0x7fc80714u){
             if(!gpu_submit(r[d])){cpu.address=video.ip;cpu.fault=8;return;}
+            budget=0;
             break;
         }
         uint8_t *p=map(addr,n);
@@ -1419,10 +1435,8 @@ decode:
     cpu.pc=next;cpu.retired++;
     // Continue in the interpreter until the next observable event. The
     // outer dispatcher owns the first tick, scheduling and all interrupts.
-    if(batch && !cpu.fault && cpu.ticks<frame_deadline &&
-       !video.irq_active && !video.irq_mask && cpu.ticks+1<video.next_vblank &&
-       cpu.slice<4095 && !cpu.threads[cpu.active].suspended &&
-       next!=0x82130d90){
+    if(budget && !cpu.fault && next!=0x82130d90){
+        budget--;
         cpu.slice++;cpu.ticks++;
         goto again;
     }

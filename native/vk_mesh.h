@@ -43,7 +43,8 @@ static int vk_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c,
         vk_used=sizeof edram+sizeof tails+4;
         standard_tile=1;
     }
-    if(m->base || m->depth!=960 || m->surf!=1920 || end>160)standard_tile=0;
+    // A translucent fragment needs the original destination samples.
+    if(m->base || m->depth!=960 || m->surf!=1920 || end>160 || m->alpha!=255)standard_tile=0;
     unsigned tex=0,pal=0;
     if(video.length[1]==39){
         tex=upload(m->texels,(m->pitch*m->rows*2+4095)&~4095u);
@@ -56,7 +57,7 @@ static int vk_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c,
     _Static_assert(sizeof(MeshVertex)==40,"vertex stride");
     memcpy(mapped+pos,&a,40);memcpy(mapped+pos+40,&b,40);memcpy(mapped+pos+80,&c,40);
     uint32_t info[]={l,t,r,end,0,m->base,m->depth,m->surf*2,m->control,
-        tex,pal,m->width,m->height,m->pitch,video.reg[0x4800],0,white};
+        tex,pal,m->width,m->height,m->pitch,video.reg[0x4800],0,(m->alpha<<8)|white};
     memcpy(info+4,&scale,4);
     float k=component(video.reg[0x47fd])/255.f;
     memcpy(info+15,&k,4);

@@ -8,6 +8,12 @@ static void simulate(unsigned cycles){
     for(unsigned i=0;i<cycles;i++){cpu.ticks++;cpu.slice++;step();}
 }
 static int test_resolve(void){
+    // Tiled 1080p and linear scanout should average the same four pixels.
+    uint8_t buffer[64]={0};
+    buffer[0]=255;buffer[5]=255;buffer[18]=255;buffer[20]=255;
+    if(scanout_box(buffer,16)!=0x404080)return 0;
+    buffer[32]=0;buffer[34]=255;buffer[36]=255;
+    if(scanout_box(buffer,32)!=0x404080)return 0;
     uint32_t group[82]={0};
     for(unsigned i=0;i<256;i++){
         group[0]=i*0x01010101u;group[1]=0xff00ff00;
@@ -47,7 +53,7 @@ static int test_mesh(void){
     }
     // Intersect the top-left corner with a scissor rectangle and
     // verify all four samples. A farther surface must fail depth.
-    Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x36,
+    Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x36,.alpha=255,
             .left=1,.top=1,.right=5,.bottom=5};
     MeshVertex a={.x=0,.y=0,.z=0.25f,.w=1,.red=255};
     MeshVertex b=a,c=a;b.x=8;c.y=8;
@@ -67,9 +73,24 @@ static int test_mesh(void){
     }
     return 1;
 }
+static int test_shadow(void){
+    Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x32,
+            .alpha=127,.right=1,.bottom=1};
+    MeshVertex a={.w=1,.z=0.25f},b=a,c=a;
+    b.x=c.y=2;
+    video.length[1]=18;
+    uint32_t *d=edram+sample_index(32,160,0,0);
+    uint32_t *o=edram+sample_index(20,160,0,0);
+    d[0]=0;d[1]=d[80]=d[81]=0xffffff55;
+    o[0]=o[1]=0xffffffff;o[80]=0xff00ffff;o[81]=0xff0000ff;
+    mesh_triangle(&m,a,b,c);
+    return o[0]==0xffffffff && o[1]==0x7f808080 && o[80]==0x7f008080 &&
+           o[81]==0x7f000080 && !d[0] && d[1]==0xffffff55 &&
+           d[80]==d[1] && d[81]==d[1];
+}
 static int test_tint(void){
     uint8_t texels[]={2,255},palette[]={20,40,60,255};
-    Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x36,
+    Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x36,.alpha=255,
             .right=1,.bottom=1,.pitch=32,.width=1,.height=1,
             .texels=texels,.palette=palette};
     MeshVertex a={.w=1,.z=0.5f,.red=40,.green=80,.blue=120},b=a,c=a;
@@ -82,6 +103,27 @@ static int test_tint(void){
     mesh_triangle(&m,a,b,c);
     video.length[1]=18;video.reg[0x47fd]=0;
     return !o[0] && o[1]==0xff0f0702 && o[80]==o[1] && o[81]==o[1];
+}
+static int test_audio_output(void){
+    unsigned sizes[]={0,256,416,432,512,768,800,1024};
+    for(unsigned j=0;j<sizeof sizes/sizeof sizes[0];j++){
+        unsigned n=sizes[j];
+        audio.head=4010;audio.count=n;
+        for(unsigned i=0;i<n;i++){
+            audio.queue[(4010+i)&4095][0]=1000+i;
+            audio.queue[(4010+i)&4095][1]=-1000-i;
+        }
+        audio_frame();
+        unsigned used=n<800?n:800;
+        if(audio.count!=n-used || audio.head!=((4010+used)&4095))return 0;
+        if(n && (audio.out[0][0]!=1000 || audio.out[799][0]!=999+used))return 0;
+        for(unsigned i=0;i<800;i++){
+            int value=audio.out[i][0];
+            if(audio.out[i][1]!=-value || (n?value<1000 || value>=1000+(int)used:value!=0))return 0;
+        }
+    }
+    audio.count=audio.head=0;
+    return 1;
 }
 static int test_vectors(void){
     uint8_t (*v)[16]=cpu.threads[cpu.active].vr;
@@ -196,9 +238,10 @@ static int test_dual(void){
     return !dual_strip(4);
 }
 static void test(void){
+    if(!test_audio_output()){cpu.fault=125;return;}
     if(!test_vectors()){cpu.fault=115;return;}
     if(!test_mesh()){cpu.fault=114;return;}
-    if(!test_tint()){cpu.fault=120;return;}
+    if(!test_shadow() || !test_tint()){cpu.fault=120;return;}
     if(!test_resolve()){cpu.fault=110;return;}
     if(!test_menu_tile()){cpu.fault=116;return;}
     if(!test_dual()){cpu.fault=117;return;}
@@ -214,12 +257,20 @@ static void test(void){
     store_be(image+0x55815c,0xa1000000);
     store_be(physical+0x41c8,11);store_be(physical+0x41d0,18);
     video.next_vblank=5000;frame_deadline=4014;
+    // Budget excludes the next interrupt tick but includes the frame end.
+    if(dispatch_budget()!=4014){cpu.fault=121;return;}
+    video.next_vblank=90;
+    if(dispatch_budget()!=89){cpu.fault=122;return;}
+    video.next_vblank=5000;cpu.slice=4094;
+    if(dispatch_budget()!=1){cpu.fault=123;return;}
+    cpu.slice=0;
     simulate(15);
     if(cpu.fault || cpu.pc!=0x82130d90 || cpu.r[11]!=0xfffffff9u){cpu.fault=91;return;}
     static volatile uint8_t before[sizeof cpu],after[sizeof cpu];
     uint8_t *bytes=(uint8_t*)&cpu;
     for(unsigned i=0;i<sizeof cpu;i++)before[i]=bytes[i];
     video.irq_mask=1;
+    if(dispatch_budget()){cpu.fault=124;return;}
     idle_display_poll();
     video.irq_mask=0;
     if(cpu.ticks!=15){cpu.fault=90;return;}

@@ -3,7 +3,7 @@
 // in view space. The second texture maps intensity and material to RGB.
 typedef struct {float x,y,z,w,u,v,row,red,green,blue;} MeshVertex;
 typedef struct {
-    unsigned pitch,rows,width,height,surf,base,depth,msaa,control;
+    unsigned pitch,rows,width,height,surf,base,depth,msaa,control,alpha;
     int left,top,right,bottom;
     uint8_t *texels,*palette;
 } Mesh;
@@ -31,6 +31,12 @@ static unsigned tex_coord(float f,unsigned size,unsigned clamp){
 #ifdef DAYTONA_VULKAN
 #include "vk_mesh.h"
 #endif
+static uint32_t mesh_blend(uint32_t src,uint32_t dst,unsigned a){
+    uint32_t out=a<<24;
+    for(unsigned k=0;k<24;k+=8)
+        out|=((((src>>k)&255)*a+((dst>>k)&255)*(255-a)+127)/255)<<k;
+    return out;
+}
 static void mesh_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c){
     float dx=b.x-a.x,dy=b.y-a.y,ex=c.x-a.x,ey=c.y-a.y;
     float det=dx*ey-dy*ex;
@@ -69,7 +75,7 @@ static void mesh_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c){
         // Fast path for the common LESS_EQUAL pass. A 2x2 sample group
         // always fits in one eDRAM tile. Test depth before texture reads.
         uint32_t *depth4=0;
-        if(m->msaa==2 && (m->control&0x76)==0x36){
+        if(m->alpha==255 && m->msaa==2 && (m->control&0x76)==0x36){
             uint32_t *p=edram+sample_index(m->depth,pitch,2*x,2*y);
             if(p[0]==p[1] && p[0]==p[80] && p[0]==p[81]){
                 if(z>(p[0]>>8))continue;
@@ -118,7 +124,8 @@ static void mesh_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c){
                 if(!pass[(m->control>>4)&7])continue;
             }
             if(m->control&4)edram[at]=(z<<8)|(edram[at]&255);
-            edram[sample_index(m->base,pitch,sx*x+i,sy*y+j)]=rgb;
+            uint32_t *out=edram+sample_index(m->base,pitch,sx*x+i,sy*y+j);
+            *out=m->alpha==255?rgb:mesh_blend(rgb,*out,m->alpha);
         }
     }
 }
@@ -161,6 +168,11 @@ static int mesh_quads(unsigned count){
     if(m.right>(int)m.surf || m.bottom>1080)return 0;
     for(unsigned f=0;f<count;f+=4){
         MeshVertex in[4],out[8];
+        // The untextured shadow pass uses SRC_ALPHA / INV_SRC_ALPHA
+        // with constant alpha across all four vertices.
+        m.alpha=255;
+        if(!textured && r[0x2201]==0x1000706 && p[12]==p[48] &&
+           p[12]==p[84] && p[12]==p[120])m.alpha=p[12];
         for(unsigned i=0;i<4;i++,p+=36){
             float x=component(read_be(p,4)),y=component(read_be(p+4,4)),z=component(read_be(p+8,4));
             float clip[4];

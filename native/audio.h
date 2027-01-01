@@ -65,10 +65,39 @@ static int audio_call(uint32_t pc){
     }else return 0;
     r[3]=0;cpu.pc=cpu.lr&~3u;cpu.retired++;return 1;
 }
+// Conceal short packet underruns only at scanout. Splice matching stereo
+// windows with a shared offset so neither guest timing nor pitch is scaled.
+// Keep both ends of the packet intact for continuity between frames.
+static void audio_extend(unsigned have,unsigned target){
+    const unsigned overlap=64;
+    unsigned gap=target-have,best=gap;
+    uint64_t cost=UINT64_MAX;
+    for(unsigned pos=gap;pos+overlap<=have;pos+=4){
+        uint64_t sum=0;
+        for(unsigned j=0;j<overlap;j+=2)for(unsigned c=0;c<2;c++){
+            int64_t d=audio.out[pos+j][c]-audio.out[pos+j-gap][c];
+            sum+=d*d;
+        }
+        if(sum<cost){best=pos;cost=sum;}
+    }
+    for(unsigned i=target;i-->best;){
+        for(unsigned c=0;c<2;c++){
+            int value=audio.out[i-gap][c];
+            unsigned t=i-best;
+            if(t<overlap)value=(audio.out[i][c]*(int)(overlap-t)+value*(int)t)/64;
+            audio.out[i][c]=value;
+        }
+    }
+}
 static void audio_frame(void){
+    unsigned have=audio.count;
     if(audio.callback && audio.worker)cpu.threads[audio.worker].suspended=0;
     for(unsigned i=0;i<800;i++){
         for(unsigned c=0;c<2;c++)audio.out[i][c]=audio.count?audio.queue[audio.head][c]:0;
         if(audio.count){audio.head=(audio.head+1)&4095;audio.count--;}
+    }
+    if(have>=256 && have<800){
+        if(have<432){audio_extend(have,448);have=448;}
+        audio_extend(have,800);
     }
 }
