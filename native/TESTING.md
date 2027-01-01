@@ -85,3 +85,11 @@ No teste Vulkan com o Movie local de 4.676 quadros, a restauração após 4.500 
 Na chegada, a cópia compacta e a cópia integral da memória gráfica produziram a mesma imagem em Vulkan. A imagem de referência por software apresentou pequenas diferenças de arredondamento e de cobertura. Evite trocar o renderizador no meio do Movie.
 
 Para observar a demonstração, preserve as primeiras 2.212 entradas da volta local e envie entradas neutras em seguida. A sequência testada passou pela curva de Beginner, pelo ranking e pela demonstração das quatro câmeras. Uma execução neutra desde o primeiro quadro ainda mostrava PRESS START após 7.500 avanços. A posição de início depende das entradas da abertura.
+
+### Cenário e demonstrações
+
+No teste com a versão de transparência anterior à mudança de profundidade, as entradas neutras depois de 2.212 avanços levaram às demonstrações Beginner, Advanced e Expert. O jogo intercala o título entre as pistas. Na Expert, a restauração 9.200 avanços depois desse ponto reproduziu os 200 avanços seguintes, incluindo duas imagens, CPU, GPU, áudio e o estado final.
+
+No TAStudio com a correção de profundidade, o Branch 1 foi criado na Beginner no quadro 3.785. Depois de fechar e reabrir pelo menu de recentes, o branch restaurou a corrida a 293 km/h e o avanço para 3.786 mostrou 294 km/h. O hash das entradas do branch coincidiu com o do Movie original.
+
+O caminho de fundo BC3 para retângulos alinhados aos eixos calcula as coordenadas horizontais uma vez por retângulo e reutiliza a paleta de blocos opacos na linha. No teste alternado de 70 quadros, a média passou de 27,11 s para 21,49 s. Na reprodução da volta, as 60 capturas finais coincidiram com as anteriores à otimização. Os 176 avanços após a restauração levaram 56,06 s incluindo as capturas. O estado completo coincidiu dentro da mesma compilação. Os tempos são locais e variam com a carga do sistema.

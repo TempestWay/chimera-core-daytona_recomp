@@ -7,6 +7,33 @@
 static void simulate(unsigned cycles){
     for(unsigned i=0;i<cycles;i++){cpu.ticks++;cpu.slice++;step();}
 }
+static int test_scenery(void){
+    static uint8_t data[2*16384];
+    // Opaque, fully transparent and interpolated alpha blocks. Deliberately
+    // cover non-aligned edges, a tile boundary and a reversed horizontal UV.
+    for(unsigned i=0;i<sizeof data;i+=16){
+        unsigned type=(i/16)%3;
+        data[i]=type==0?255:type==1?0:127;
+        data[i+1]=255;
+        for(unsigned j=2;j<16;j++)data[i+j]=j<8 && type!=2?0:(i/16+47*j);
+    }
+    for(unsigned flip=0;flip<2;flip++){
+        for(unsigned y=0;y<40;y++)for(unsigned x=0;x<320;x++)
+            edram[sample_index(16,320,x,y)]=0xff800000|(y*320+x);
+        scenery(data,64,160,16,3,157,0,20,0,2,160,16,flip,flip?-1:1,0,1,16,160);
+        for(unsigned y=0;y<40;y++)for(unsigned x=0;x<320;x++){
+            unsigned px=x/2,py=y/2;
+            uint32_t expected=0xff800000|(y*320+x);
+            if(px>=3 && px<157 && py>=2 && py<18){
+                unsigned u=flip?159-px:px,v=py-2;
+                uint32_t c=bc3(data+tiled_bc3(u/4,v/4,64),4*(v&3)+(u&3));
+                if(c>>24)expected=sample_blend(c,expected,c>>24);
+            }
+            if(edram[sample_index(16,320,x,y)]!=expected)return 0;
+        }
+    }
+    return 1;
+}
 static int test_resolve(void){
     // Tiled 1080p and linear scanout should average the same four pixels.
     uint8_t buffer[64]={0};
@@ -298,6 +325,7 @@ static int test_dual(void){
 static void test(void){
     if(!test_audio_output()){cpu.fault=125;return;}
     if(!test_vectors()){cpu.fault=115;return;}
+    if(!test_scenery()){cpu.fault=130;return;}
     if(!test_mesh()){cpu.fault=114;return;}
     if(!test_depth_export()){cpu.fault=127;return;}
     if(!test_filter()){cpu.fault=126;return;}

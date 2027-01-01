@@ -17,12 +17,7 @@ static int dual_texture(DualTexture *m,const uint32_t *r){
 static uint32_t dual_sample(const DualTexture *m,float u,float v){
     unsigned x=tex_coord(u,m->w,m->cx),y=tex_coord(v,m->h,m->cy);
     unsigned bx=x/4,by=y/4,off=16*(by*m->pitch+bx);
-    if(m->tiled){
-        unsigned tile=(by/32)*(m->pitch/32)+bx/32;
-        unsigned lane=(bx&7)+4*(by&14),bank=((bx/8)+(by&8)/4)&3;
-        off=tile*16384+(lane/16)*4096+(by&16)*128+((lane&14)<<7)
-            +bank*64+(lane&1)*32+(by&1)*16;
-    }
+    if(m->tiled)off=tiled_bc3(bx,by,m->pitch);
     return bc3(m->data+off,4*(y&3)+(x&3));
 }
 static int dual_strip(unsigned n){

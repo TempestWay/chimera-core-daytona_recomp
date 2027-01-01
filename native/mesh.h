@@ -57,12 +57,6 @@ static unsigned mesh_filter(const Mesh *m,float s,float t,unsigned mode){
 #ifdef DAYTONA_VULKAN
 #include "vk_mesh.h"
 #endif
-static uint32_t mesh_blend(uint32_t src,uint32_t dst,unsigned a){
-    uint32_t out=a<<24;
-    for(unsigned k=0;k<24;k+=8)
-        out|=((((src>>k)&255)*a+((dst>>k)&255)*(255-a)+127)/255)<<k;
-    return out;
-}
 static void mesh_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c){
     float dx=b.x-a.x,dy=b.y-a.y,ex=c.x-a.x,ey=c.y-a.y;
     float det=dx*ey-dy*ex;
@@ -168,7 +162,7 @@ static void mesh_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c){
             }
             if(m->control&4)edram[at]=(z<<8)|(edram[at]&255);
             uint32_t *out=edram+sample_index(m->base,pitch,sx*x+i,sy*y+j);
-            *out=alpha==255?rgb:mesh_blend(rgb,*out,alpha);
+            *out=alpha==255?rgb:sample_blend(rgb,*out,alpha);
         }
     }
 }

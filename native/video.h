@@ -237,6 +237,12 @@ static int texture_blit(void){
 static float component(uint32_t bits){
     union {uint32_t u;float f;} v={bits};return v.f;
 }
+static unsigned tiled_bc3(unsigned x,unsigned y,unsigned blocks){
+    unsigned tile=(y/32)*(blocks/32)+x/32;
+    unsigned lane=(x&7)+4*(y&14),bank=((x/8)+(y&8)/4)&3;
+    return tile*16384+(lane/16)*4096+(y&16)*128+((lane&14)<<7)
+        +bank*64+(lane&1)*32+(y&1)*16;
+}
 // Decode a BC3 texel. The two independent index streams are little endian.
 static uint32_t bc3(const uint8_t *block,unsigned i){
     unsigned ai=(block[2+i*3/8]|block[3+i*3/8]<<8)>>(i*3%8)&7;
@@ -256,6 +262,66 @@ static uint32_t bc3(const uint8_t *block,unsigned i){
         result|=c<<(8*k);
     }
     return result;
+}
+static uint32_t sample_blend(uint32_t src,uint32_t dst,unsigned a){
+    uint32_t out=a<<24;
+    for(unsigned k=0;k<24;k+=8)
+        out|=((((src>>k)&255)*a+((dst>>k)&255)*(255-a)+127)/255)<<k;
+    return out;
+}
+// Axis-aligned, white-tinted BC3 backgrounds use one texel for all four
+// MSAA samples. Compute horizontal coordinates once and decode the four
+// 565 palette entries once per block along each scanline.
+static void scenery(const uint8_t *src,unsigned blocks,unsigned w,unsigned h,
+                     unsigned left,unsigned right,unsigned top,unsigned end,
+                     float x0,float y0,float ax,float by,float u0,float du,float v0,float dv,
+                     unsigned base,unsigned pitch){
+    uint16_t xs[1920];
+    for(unsigned i=left;i<right;i++){
+        float f=(i+0.5f-x0)/ax,s=u0+f*du;
+        xs[i]=!(f>=0 && f<1)?65535:s<=0?0:s>=1?w-1:(unsigned)(s*w);
+    }
+    for(unsigned j=top;j<end;j++){
+        float f=(j+0.5f-y0)/by;
+        if(!(f>=0 && f<1))continue;
+        float t=v0+f*dv;
+        unsigned ty=t<=0?0:t>=1?h-1:(unsigned)(t*h),block_y=ty/4;
+        unsigned prev=~0u,colors[4],indices=0;
+        const uint8_t *alpha=0;
+        for(unsigned i=left;i<right;){
+            unsigned stop=i+40-i%40;
+            if(stop>right)stop=right;
+            uint32_t *q=edram+sample_index(base,pitch*2,i*2,j*2);
+            for(;i<stop;i++,q+=2){
+                unsigned tx=xs[i];
+                if(tx==65535)continue;
+                unsigned bx=tx/4;
+                if(prev!=bx){
+                    prev=bx;
+                    const uint8_t *p=src+tiled_bc3(bx,block_y,blocks);
+                    alpha=p[0]==255 && p[1]==255 && !(p[2]|p[3]|p[4]|p[5]|p[6]|p[7])?0:p;
+                    if(!alpha){
+                        unsigned a=p[8]|p[9]<<8,b=p[10]|p[11]<<8;
+                        for(unsigned k=0;k<4;k++)colors[k]=0xff000000;
+                        for(unsigned k=0;k<3;k++){
+                            unsigned shift=k==0?11:k==1?5:0,mask=k==1?63:31;
+                            unsigned x=((a>>shift)&mask)*255/mask,y=((b>>shift)&mask)*255/mask;
+                            colors[0]|=x<<(8*k);colors[1]|=y<<(8*k);
+                            colors[2]|=((2*x+y)/3)<<(8*k);colors[3]|=((x+2*y)/3)<<(8*k);
+                        }
+                        indices=p[12+(ty&3)];
+                    }
+                }
+                uint32_t c=alpha?bc3(alpha,4*(ty&3)+(tx&3)):colors[(indices>>(2*(tx&3)))&3];
+                unsigned opacity=c>>24;
+                if(opacity==255)q[0]=q[1]=q[80]=q[81]=c;
+                else if(opacity){
+                    q[0]=sample_blend(c,q[0],opacity);q[1]=sample_blend(c,q[1],opacity);
+                    q[80]=sample_blend(c,q[80],opacity);q[81]=sample_blend(c,q[81],opacity);
+                }
+            }
+        }
+    }
 }
 // Translate scissor edges into the same eDRAM tile as the vertices.
 static int clip_edge(int edge,int offset){return edge+offset>0?edge+offset:0;}
@@ -335,6 +401,12 @@ static int sprite_strip(unsigned vertices){
             if(left>=right || top>=end)continue;
         }
         cpu.ticks+=(right-left)*(end-top)*sx*sy;
+        if(msaa==2 && tiled && compressed && !solid && tint==0xffffffff &&
+           r[0x2201]==0x1000706 && ay==0 && bx==0 && u[0]==u[1] && v[0]==v[2]){
+            scenery(src,blocks,w,h,left,right,top,end,x[0],y[0],ax,by,
+                    u[0],u[2]-u[0],v[0],v[1]-v[0],r[0x2001]&2047,screen);
+            continue;
+        }
         for(unsigned j=top;j<end;j++){
             float dy=j+0.5f-y[0];
             for(unsigned i=left;i<right;i++){
@@ -346,13 +418,7 @@ static int sprite_strip(unsigned vertices){
                 float t=v[0]+fx*(v[2]-v[0])+fy*(v[1]-v[0]);
                 unsigned tx=s<=0?0:s>=1?w-1:(unsigned)(s*w),ty=t<=0?0:t>=1?h-1:(unsigned)(t*h);
                 unsigned bx=tx/4,by=ty/4,off=16*(by*blocks+bx);
-                if(tiled){
-                    unsigned tile=(by/32)*(blocks/32)+bx/32;
-                    unsigned lane=(bx&7)+4*(by&14);
-                    unsigned bank=((bx/8)+(by&8)/4)&3;
-                    off=tile*16384+(lane/16)*4096+(by&16)*128+((lane&14)<<7)
-                        +bank*64+(lane&1)*32+(by&1)*16;
-                }
+                if(tiled)off=tiled_bc3(bx,by,blocks);
                 uint32_t c;
                 if(solid)c=0xffffffffu;
                 else if(bgra){
