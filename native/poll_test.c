@@ -214,6 +214,15 @@ static int test_audio_output(void){
             if(audio.out[i][1]!=-value || (n?value<1000 || value>=1000+(int)used:value!=0))return 0;
         }
     }
+    // A single odd-index impulse must not be echoed into the gap.
+    // The old stride-two cost missed this transient in both channels.
+    for(unsigned i=0;i<800;i++)audio.out[i][0]=audio.out[i][1]=0;
+    audio.out[31][0]=-32768;audio.out[31][1]=32767;
+    audio_extend(768,800);
+    for(unsigned i=0;i<800;i++){
+        if(audio.out[i][0]!=(i==31?-32768:0) ||
+           audio.out[i][1]!=(i==31?32767:0))return 0;
+    }
     audio.count=audio.head=0;
     return 1;
 }

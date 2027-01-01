@@ -123,3 +123,11 @@ O projeto contém as entradas dos branches. Os arquivos de estado ficam no cache
 ```
 
 Usei a última entrada da volta e mais 59 neutras. As 60 imagens e os 12 domínios de memória finais coincidiram. Os arquivos de estado completos diferiram. A restauração recria o contexto Vulkan e pode acrescentar páginas à lista de memória modificada. Depois de restaurar ambos e avançar 60 quadros, os dez bytes diferentes nos estados descompactados correspondiam ao ordinal do contexto na marca do SDK, nos oito identificadores da GPU e no mapeamento da memória. O teste relata separadamente a igualdade dos arquivos e a das saídas. Esses resultados se limitam ao trecho e à configuração testados.
+
+### Cobertura de triângulos e áudio
+
+A versão Vulkan testa quatro pontos por pixel. Quando o centro fica fora do triângulo, usa o centro das amostras cobertas para calcular a cor. A profundidade e a cor são atualizadas apenas nas amostras aprovadas. A captura da chegada coincidiu entre o caminho compacto e a cópia integral da eDRAM. A cobertura do renderizador por software continua diferente.
+
+Na amostra local de 144 quadros de corrida, o jogo entregou 768 amostras estéreo por avanço. A busca pela transição de 64 amostras agora avalia todos os deslocamentos. A soma dos erros quadráticos caiu 1,83% e as extremidades dos pacotes ficaram intactas. Esse valor mede a diferença na região de sobreposição. A qualidade perceptiva precisa de avaliação separada.
+
+Com Vulkan e 8.192 posições selecionadas no perfil, os 1.499 blocos cobriram 87,31% das instruções contadas no trecho de corrida. O Movie local completou 4.676 avanços. A restauração em outro processo do chimera-run após 4.500 avanços reproduziu as 60 imagens finais e os 363.438.046 bytes do estado descompactado. As capturas da grade, da largada, da corrida e da chegada coincidiram com as da versão anterior com quatro amostras e perfil menor. A nova transição alterou a saída de áudio.

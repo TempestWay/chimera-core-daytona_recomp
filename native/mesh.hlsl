@@ -54,7 +54,7 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
     uint node=data.Load(10485760+4*(tile.y*120+tile.x));
     uint background=data.Load(10518400);
     bool compact=background!=0;
-    uint localDepth=0xffffff00,foreground=0;
+    uint4 localDepth=0xffffff00,foreground=0;
     if(compact){
         uint tileIndex=(id.y/8)*48+id.x/40;
         uint src=tileIndex*320+(id.y%8)*40+id.x%40;
@@ -68,7 +68,22 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
         precise float2 d=b.xy-a.xy,e=c.xy-a.xy,p=float2(id.xy)+0.5-a.xy;
         precise float inv=asfloat(data.Load(t+136));
         precise float wb=(p.x*e.y-p.y*e.x)*inv,wc=(p.y*d.x-p.x*d.y)*inv,wa=1-wb-wc;
-        if(min(wa,min(wb,wc))<0)continue;
+        // Rotated 4x coverage. Shade once, using the covered centroid
+        // when the pixel center is outside a small or thin triangle.
+        const float4 dx=float4(-1,3,-3,1)*0.125;
+        const float4 dy=float4(-3,-1,1,3)*0.125;
+        precise float4 sb=wb+(dx*e.y-dy*e.x)*inv;
+        precise float4 sc=wc+(dy*d.x-dx*d.y)*inv;
+        precise float4 sa=1-sb-sc;
+        bool4 covered=min(sa,min(sb,sc))>=0;
+        if(!any(covered))continue;
+        if(min(wa,min(wb,wc))<0){
+            float4 mask=covered?1.0:0.0;
+            float count=dot(mask,float4(1,1,1,1));
+            wb=dot(sb,mask)/count;
+            wc=dot(sc,mask)/count;
+            wa=1-wb-wc;
+        }
         precise float dep=wa*a.z+wb*b.z+wc*c.z,iw=wa*a.w+wb*b.w+wc*c.w;
         if(iw<=0||dep<0||dep>1)continue;
         uint flags=data.Load(t+184);
@@ -95,6 +110,7 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
             if(f==5)pass=z!=zz;
             if(f==6)pass=z>=zz;
         }
+        pass=pass & covered;
         if(!any(pass))continue;
         precise float3 color=w.x*asfloat(data.Load3(t+28))+w.y*asfloat(data.Load3(t+68))+w.z*asfloat(data.Load3(t+108));
 
@@ -119,8 +135,10 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
         uint3 rgb=(uint3)clamp(color.bgr+0.5,0,255);
         uint px=rgb.x|(rgb.y<<8)|(rgb.z<<16)|0xff000000;
         if(compact){
-            foreground=alpha==255?px:blendSamples(rgb,foreground,alpha).x;
-            if(info.w&4)localDepth=z<<8;
+            uint4 shaded=px;
+            if(alpha!=255)shaded=blendSamples(rgb,foreground,alpha);
+            foreground=pass?shaded:foreground;
+            if(info.w&4)localDepth=pass?(z<<8):localDepth;
             continue;
         }
         uint4 dst=px;
@@ -137,7 +155,11 @@ void main(uint3 id:SV_DispatchThreadID,uint3 tile:SV_GroupID){
         }
     }
     if(compact){
-        uint bgra=(foreground&0xff00ff00)|((foreground&255)<<16)|((foreground>>16)&255);
+        // Match resolve_four() on the full eDRAM path.
+        uint4 rb=foreground&0xff00ff,ga=(foreground>>8)&0xff00ff;
+        uint lo=(rb.x+rb.y+rb.z+rb.w+0x20002)>>2;
+        uint hi=(ga.x+ga.y+ga.z+ga.w+0x20002)>>2;
+        uint bgra=((hi&0xff00ff)<<8)|((lo&255)<<16)|((lo>>16)&255);
         data.Store(tiled(id.x,id.y,1920,4),bgra);
     }
 }

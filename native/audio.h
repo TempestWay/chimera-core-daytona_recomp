@@ -71,20 +71,27 @@ static int audio_call(uint32_t pc){
 static void audio_extend(unsigned have,unsigned target){
     const unsigned overlap=64;
     unsigned gap=target-have,best=gap;
-    uint64_t cost=UINT64_MAX;
-    for(unsigned pos=gap;pos+overlap<=have;pos+=4){
-        uint64_t sum=0;
-        for(unsigned j=0;j<overlap;j+=2)for(unsigned c=0;c<2;c++){
-            int64_t d=audio.out[pos+j][c]-audio.out[pos+j-gap][c];
-            sum+=d*d;
-        }
-        if(sum<cost){best=pos;cost=sum;}
+    // Rolling squared difference visits *every* alignment and sample.
+    // Sampling every other value misses transients confined to odd indices.
+    uint64_t cost=UINT64_MAX,sum=0,errors[64];
+    for(unsigned i=gap;i<have;i++){
+        unsigned slot=(i-gap)%overlap;
+        if(i-gap>=overlap)sum-=errors[slot];
+        int64_t l=audio.out[i][0]-audio.out[i-gap][0];
+        int64_t r=audio.out[i][1]-audio.out[i-gap][1];
+        errors[slot]=l*l+r*r;
+        sum+=errors[slot];
+        if(i+1>=gap+overlap && sum<cost){best=i+1-overlap;cost=sum;}
     }
     for(unsigned i=target;i-->best;){
         for(unsigned c=0;c<2;c++){
             int value=audio.out[i-gap][c];
             unsigned t=i-best;
-            if(t<overlap)value=(audio.out[i][c]*(int)(overlap-t)+value*(int)t)/64;
+            if(t<overlap){
+                // Cubic crossfade with zero slope at both endpoints.
+                int64_t mix=t*t*(192-2*t);
+                value=(audio.out[i][c]*(262144-mix)+value*mix)/262144;
+            }
             audio.out[i][c]=value;
         }
     }
