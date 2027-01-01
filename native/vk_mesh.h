@@ -17,7 +17,8 @@ static unsigned upload(const uint8_t *src,unsigned size){
 }
 static int vk_submit_mesh(unsigned rows){
     if(!vk_used)return 1;
-    *vk_word(sizeof edram+sizeof tails)=rows;
+    *vk_word(sizeof edram+sizeof tails)=rows?vk_used:0;
+    vk_used+=rows*1920*4;
     int ok=vk_submit(vk_used,rows?120:groups_x,rows?rows/16:groups_y,rows!=0);
     vk_used=0;texture_count=0;groups_x=groups_y=0;
     return ok;
@@ -26,13 +27,31 @@ static int vk_flush(void){
     return !vk_used || (vk_submit_mesh(0) && vk_read(sizeof edram));
 }
 static int vk_flat_depth(unsigned rows){
-    if(!vk_used || !standard_tile || groups_y>rows/16)return 0;
+    if(!vk_used || !standard_tile || groups_y>rows/16 || rows*1920*4>VK_BYTES-vk_used)return 0;
     const uint32_t *z=edram+960*1280;
     uint32_t changed=0;
     // The low byte is stencil. Mesh draws compare only depth and
     // both planes are unconditionally cleared after this resolve.
     for(unsigned i=0;i<1920*rows*4;i++)changed|=~z[i];
-    return !(changed>>8);
+    if(changed>>8)return 0;
+    // Preserve destination color for source-alpha blending. Pack identical
+    // 2x2 samples in tile order. Retain the full path for mixed coverage.
+    typedef uint32_t Four __attribute__((vector_size(16)));
+    Four diff={0};
+    uint8_t *dst=mapped+vk_used;
+    for(unsigned i=0;i<1920*rows*4;i+=160){
+        for(unsigned j=0;j<80;j+=8){
+            const uint32_t *q=edram+i+j;
+            Four a,b,c,d;
+            __builtin_memcpy(&a,q,16);__builtin_memcpy(&b,q+4,16);
+            __builtin_memcpy(&c,q+80,16);__builtin_memcpy(&d,q+84,16);
+            Four even=__builtin_shufflevector(a,b,0,2,4,6);
+            Four odd=__builtin_shufflevector(a,b,1,3,5,7);
+            diff|=(even^odd)|(a^c)|(b^d);
+            __builtin_memcpy(dst,&even,16);dst+=16;
+        }
+    }
+    return !(diff[0]|diff[1]|diff[2]|diff[3]);
 }
 static int vk_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c,
                        unsigned l,unsigned t,unsigned r,unsigned end,float scale,int white){
@@ -43,8 +62,7 @@ static int vk_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c,
         vk_used=sizeof edram+sizeof tails+4;
         standard_tile=1;
     }
-    // A translucent fragment needs the original destination samples.
-    if(m->base || m->depth!=960 || m->surf!=1920 || end>160 || m->alpha!=255)standard_tile=0;
+    if(m->base || m->depth!=960 || m->surf!=1920 || end>160)standard_tile=0;
     unsigned tex=0,pal=0;
     if(video.length[1]==39){
         tex=upload(m->texels,(m->pitch*m->rows*2+4095)&~4095u);
@@ -52,12 +70,17 @@ static int vk_triangle(const Mesh *m,MeshVertex a,MeshVertex b,MeshVertex c,
         if(!tex || !pal)return 0;
     }
     unsigned x0=l/16,y0=t/16,x1=(r+15)/16,y1=(end+15)/16;
-    if(188+8*(x1-x0)*(y1-y0)>VK_BYTES-vk_used)return 0;
-    unsigned pos=vk_used;vk_used+=188;
-    _Static_assert(sizeof(MeshVertex)==40,"vertex stride");
+    if(200+8*(x1-x0)*(y1-y0)>VK_BYTES-vk_used)return 0;
+    unsigned pos=vk_used;vk_used+=200;
+    _Static_assert(sizeof(MeshVertex)==44,"vertex stride");
     memcpy(mapped+pos,&a,40);memcpy(mapped+pos+40,&b,40);memcpy(mapped+pos+80,&c,40);
+    float depth[3]={a.sort_depth,b.sort_depth,c.sort_depth};
+    memcpy(mapped+pos+188,depth,sizeof depth);
+    unsigned flags=(m->alpha<<8)|white|(m->export_depth<<2);
+    if(((video.reg[0x4803]>>19)&15)==5)flags|=2;
+    if(m->texture_blend)flags|=8;
     uint32_t info[]={l,t,r,end,0,m->base,m->depth,m->surf*2,m->control,
-        tex,pal,m->width,m->height,m->pitch,video.reg[0x4800],0,(m->alpha<<8)|white};
+        tex,pal,m->width,m->height,m->pitch,video.reg[0x4800],0,flags};
     memcpy(info+4,&scale,4);
     float k=component(video.reg[0x47fd])/255.f;
     memcpy(info+15,&k,4);

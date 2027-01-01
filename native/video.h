@@ -447,15 +447,19 @@ static int resolve_color(void){
     }
     cpu.ticks+=(uint64_t)(x1-x0)*(y1-y0)*(tiled_pass?4:1);
 #ifdef DAYTONA_VULKAN
-    // A full tile clears both surfaces. Resolve the background on the CPU
-    // while the GPU computes the foreground, then merge in tiled order.
-    int compact=control==0x100360 && info==0x1000300 && base==0 &&
-        (r[0x2002]&2047)==960 && width==1920 && !x0 && x1==1920 && !y0 && (y1==160 || y1==128) &&
-        vk_flat_depth(y1);
-    if(compact){
-        if(!vk_submit_mesh(y1))return 0;
-        control=0;
-    }else if(!vk_flush())return 0;
+    // A complete resolve clears both planes. When the depth plane is
+    // clear and all color samples agree, send one background per pixel.
+    if(control==0x100360 && info==0x1000300 && base==0 &&
+       (r[0x2002]&2047)==960 && width==1920 && !x0 && x1==1920 && !y0 &&
+       (y1==160 || y1==128) && vk_flat_depth(y1)){
+        if(!vk_submit_mesh(y1) || !vk_read(1920*y1*4))return 0;
+        memcpy(dst,edram,1920*y1*4);
+        for(unsigned i=0;i<1920*y1*4;i++){
+            edram[i]=r[0x231e];edram[i+960*1280]=r[0x231d];
+        }
+        return 1;
+    }
+    if(!vk_flush())return 0;
 #endif
     if(!tiled_pass){
         for(unsigned y=y0;y<y1;y++)resolve_row(dst,base,width,y,x0,x1,info>>24);
@@ -494,22 +498,6 @@ static int resolve_color(void){
         uint8_t *p=dst+tiled32(x,y,pitch);
         p[0]=(info>>24)?c>>16:c;p[1]=c>>8;p[2]=(info>>24)?c:c>>16;p[3]=c>>24;
     }
-#ifdef DAYTONA_VULKAN
-    if(compact){
-        if(!vk_read(1920*y1*4))return 0;
-        typedef uint32_t Four __attribute__((vector_size(16)));
-        for(unsigned i=0;i<1920*y1;i+=4){
-            Four fg,bg;
-            __builtin_memcpy(&fg,edram+i,16);
-            __builtin_memcpy(&bg,dst+i*4,16);
-            Four v=fg|(bg&(fg==0));
-            __builtin_memcpy(dst+i*4,&v,16);
-        }
-        for(unsigned i=0;i<1920*y1*4;i++){
-            edram[i]=r[0x231e];edram[i+960*1280]=r[0x231d];
-        }
-    }
-#endif
     return 1;
 }
 static int gpu_store(uint32_t addr,uint32_t v){

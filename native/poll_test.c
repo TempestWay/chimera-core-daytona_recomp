@@ -69,9 +69,47 @@ static int test_mesh(void){
         unsigned px=x/2,py=y/2;
         int inside=px>=1 && py>=1 && px<5 && py<5 && px+py<=7;
         uint32_t col=edram[sample_index(20,160,x,y)],z=edram[sample_index(32,160,x,y)];
-        if(col!=(inside?0xff0000ffu:0) || z!=(inside?0x40000055:0xffffff55))return 0;
+        if(col!=(inside?0xffff0000u:0) || z!=(inside?0x40000055:0xffffff55))return 0;
     }
     return 1;
+}
+static int test_depth_export(void){
+    Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x36,
+            .alpha=255,.right=1,.bottom=1,.export_depth=1};
+    MeshVertex a={.w=1,.z=0.875f,.sort_depth=0.25f,.blue=255},b=a,c=a;
+    b.x=c.y=2;
+    video.length[1]=18;
+    uint32_t *d=edram+sample_index(32,160,0,0);
+    uint32_t *o=edram+sample_index(20,160,0,0);
+    d[0]=d[1]=d[80]=d[81]=0x80000055;
+    o[0]=o[1]=o[80]=o[81]=0;
+    mesh_triangle(&m,a,b,c);
+    if(o[0]!=0xff0000ff || d[0]!=0x40000055)return 0;
+    // Nearer geometric depth must still fail if the shader exports a
+    // farther sort key. Keep the stencil byte and the previous color.
+    a.z=b.z=c.z=0.125f;
+    a.sort_depth=b.sort_depth=c.sort_depth=0.75f;
+    a.blue=b.blue=c.blue=0;
+    mesh_triangle(&m,a,b,c);
+    return o[0]==0xff0000ff && o[1]==o[0] && o[80]==o[0] && o[81]==o[0] &&
+           d[0]==0x40000055 && d[1]==d[0] && d[80]==d[0] && d[81]==d[0];
+}
+static int test_filter(void){
+    static uint8_t tex[4096];
+    Mesh m={.pitch=32,.width=2,.height=2,.texels=tex};
+    for(unsigned i=0;i<4;i++){
+        unsigned at=tiled16(i&1,i>>1,32);
+        tex[at]=i*64;tex[at+1]=255-i*64;
+    }
+    // Centers, a four-way average, wrap, clamp, and mirrored edges.
+    return mesh_filter(&m,0.25f,0.25f,0)==0xff00 &&
+           mesh_filter(&m,0.75f,0.75f,0)==0x3fc0 &&
+           mesh_filter(&m,0.5f,0.5f,0)==0x9f60 &&
+           mesh_filter(&m,0,0.25f,0)==0xdf20 &&
+           mesh_filter(&m,0,0.25f,2<<10)==0xff00 &&
+           mesh_filter(&m,-0.25f,0.25f,1<<10)==0xff00 &&
+           mesh_filter(&m,1.25f,0.25f,1<<10)==0xbf40 &&
+           mesh_filter(&m,0.25f,1,2<<13)==0x7f80;
 }
 static int test_shadow(void){
     Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x32,
@@ -88,6 +126,26 @@ static int test_shadow(void){
            o[81]==0x7f000080 && !d[0] && d[1]==0xffffff55 &&
            d[80]==d[1] && d[81]==d[1];
 }
+static int test_texture_alpha(void){
+    uint8_t texels[]={0,128},palette[]={0,0,0,255};
+    Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x36,.alpha=255,
+            .right=1,.bottom=1,.pitch=32,.width=1,.height=1,
+            .texels=texels,.palette=palette,.texture_blend=1};
+    MeshVertex a={.w=1,.z=0.25f},b=a,c=a;
+    b.x=c.y=2;
+    video.length[1]=39;
+    uint32_t *d=edram+sample_index(32,160,0,0);
+    uint32_t *o=edram+sample_index(20,160,0,0);
+    d[0]=d[1]=d[80]=d[81]=0xffffff55;
+    o[0]=o[1]=o[80]=o[81]=0xffffffff;
+    mesh_triangle(&m,a,b,c);
+    texels[1]=0;
+    a.z=b.z=c.z=0;
+    mesh_triangle(&m,a,b,c);
+    video.length[1]=18;
+    return o[0]==0x807f7f7f && o[1]==o[0] && o[80]==o[0] && o[81]==o[0] &&
+           d[0]==0x40000055 && d[1]==d[0] && d[80]==d[0] && d[81]==d[0];
+}
 static int test_tint(void){
     uint8_t texels[]={2,255},palette[]={20,40,60,255};
     Mesh m={.surf=80,.base=20,.depth=32,.msaa=2,.control=0x36,.alpha=255,
@@ -102,7 +160,7 @@ static int test_tint(void){
     o[0]=o[1]=o[80]=o[81]=0;
     mesh_triangle(&m,a,b,c);
     video.length[1]=18;video.reg[0x47fd]=0;
-    return !o[0] && o[1]==0xff0f0702 && o[80]==o[1] && o[81]==o[1];
+    return !o[0] && o[1]==0xff02070f && o[80]==o[1] && o[81]==o[1];
 }
 static int test_audio_output(void){
     unsigned sizes[]={0,256,416,432,512,768,800,1024};
@@ -241,6 +299,9 @@ static void test(void){
     if(!test_audio_output()){cpu.fault=125;return;}
     if(!test_vectors()){cpu.fault=115;return;}
     if(!test_mesh()){cpu.fault=114;return;}
+    if(!test_depth_export()){cpu.fault=127;return;}
+    if(!test_filter()){cpu.fault=126;return;}
+    if(!test_texture_alpha()){cpu.fault=128;return;}
     if(!test_shadow() || !test_tint()){cpu.fault=120;return;}
     if(!test_resolve()){cpu.fault=110;return;}
     if(!test_menu_tile()){cpu.fault=116;return;}
