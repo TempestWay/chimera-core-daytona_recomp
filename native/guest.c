@@ -39,6 +39,8 @@ static struct {
     struct {uint32_t offset,size,address;} blocks[256];
     struct {uint32_t routine,priority;} terminate[32];
     uint64_t ticks;
+    uint32_t context_count;
+    struct {uint32_t id,value;} contexts[32];
     uint32_t offline_rng;
     uint32_t cache_elements;
     uint32_t physical_used;
@@ -387,10 +389,56 @@ __attribute__((target("sse4.1"))) static void step(void){
         r[3]=0;
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
-    if(pc==0x824fe89c || pc==0x824fe86c || pc==0x824fe88c || pc==0x824fe8fc){
-        // No signed-in profile. A connected local controller is independent of XUID.
-        r[3]=pc==0x824fe89c?0:1317;
+    if(pc==0x824fe87c && r[3]==0xfb && r[4]==0xb0006 && !r[5] && r[7]==24){
+        // Synchronous XGIUserSetContextEx for the local profile.
+        uint8_t *p=map(r[6],24);if(!p)return;
+        uint32_t key=read_be(p+16,4),i=0;
+        if(read_be(p,4))r[3]=1317;
+        else{
+            while(i<cpu.context_count && cpu.contexts[i].id!=key)i++;
+            if(i==32)r[3]=8;
+            else{
+                if(i==cpu.context_count)cpu.context_count++;
+                cpu.contexts[i].id=key;
+                cpu.contexts[i].value=read_be(p+20,4);
+                r[3]=0;
+            }
+        }
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
+    }
+    // A fixed local-only P1 identity. No host account, network or wall clock.
+    if(pc==0x824fe89c || pc==0x824fe86c || pc==0x824fe88c || pc==0x824fe8fc || pc==0x824fe8bc){
+        unsigned user=r[3],error=0;
+        const char name[]="Player 1";
+        if(pc==0x824fe89c)error=user==0; // SignedInLocally
+        else if(user)error=user<4?1317:87;
+        else if(pc==0x824fe88c){
+            unsigned len=(uint32_t)r[5];
+            if(!len || !r[4])error=87;
+            else{
+                if(len>sizeof name)len=sizeof name;
+                uint8_t *p=map(r[4],len);if(!p)return;
+                for(unsigned i=0;i<len-1;i++)p[i]=name[i];
+                p[len-1]=0;
+            }
+        }else if(!r[5])error=87;
+        else if(pc==0x824fe8bc){
+            uint8_t *p=map(r[5],4);if(!p)return;
+            store_be(p,0); // No online privileges.
+        }else{
+            unsigned info=pc==0x824fe86c;
+            uint8_t *p=map(r[5],info?40:8);if(!p)return;
+            if(!info && !(r[4]&1)){store_be(p,0);store_be(p+4,0);error=1317;}
+            else{
+                store_be(p,0xe0000000);store_be(p+4,1);
+                if(info){
+                    for(unsigned i=8;i<40;i++)p[i]=0;
+                    store_be(p+12,1);
+                    for(unsigned i=0;i<sizeof name;i++)p[24+i]=name[i];
+                }
+            }
+        }
+        r[3]=error;cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
     if(pc==0x824fe9cc){
         unsigned id=1;
@@ -404,7 +452,7 @@ __attribute__((target("sse4.1"))) static void step(void){
         cpu.pc=cpu.lr&~3u;cpu.retired++;return;
     }
     if(pc==0x824fe90c){
-        // The offline guest stays signed out. Notify system listeners that
+        // Keep the offline player selected. Notify system listeners that
         // the local sign-in request completed and the dashboard closed.
         for(unsigned i=1;i<512;i++)
             if(cpu.handles[i].kind==6 && (cpu.handles[i].limit&1))
