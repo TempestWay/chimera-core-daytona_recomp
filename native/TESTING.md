@@ -131,3 +131,17 @@ A versão Vulkan testa quatro pontos por pixel. Quando o centro fica fora do tri
 Na amostra local de 144 quadros de corrida, o jogo entregou 768 amostras estéreo por avanço. A busca pela transição de 64 amostras agora avalia todos os deslocamentos. A soma dos erros quadráticos caiu 1,83% e as extremidades dos pacotes ficaram intactas. Esse valor mede a diferença na região de sobreposição. A qualidade perceptiva precisa de avaliação separada.
 
 Com Vulkan e 8.192 posições selecionadas no perfil, os 1.499 blocos cobriram 87,31% das instruções contadas no trecho de corrida. O Movie local completou 4.676 avanços. A restauração em outro processo do chimera-run após 4.500 avanços reproduziu as 60 imagens finais e os 363.438.046 bytes do estado descompactado. As capturas da grade, da largada, da corrida e da chegada coincidiram com as da versão anterior com quatro amostras e perfil menor. A nova transição alterou a saída de áudio.
+
+### Verificação da VkMix após fechar e reabrir
+
+No TAStudio, o Branch 1 no quadro 4.136 mostrou 33º lugar a 310 km/h. Depois de salvar, fechar e abrir o projeto pelo menu de recentes, carreguei o Branch 1, avancei um quadro e busquei 4.675. O Branch 2 registrou 32º a 260 km/h na segunda volta. As entradas dos dois branches coincidiram com o Movie. O Greenzone ficou desligado.
+
+Também carreguei o estado do Branch 1 no chimera-run de 12/12 e apliquei as 540 entradas restantes. CPU, GPU, controles, áudio e as 60 imagens finais coincidiram com a volta contínua. Nos estados descompactados, só o número do contexto Vulkan diferiu.
+
+Para inspecionar os estados finais gerados pelo teste de branches, use Python 3.14 com suporte a Zstandard. Na pasta de resultados, execute o comando abaixo, apontando para o script e o core local.
+
+```powershell
+python $scriptStateCompare $core 0.state 1.state
+```
+
+O script state_compare.py verifica o hash do core e lê a tabela de símbolos de core.wbx. Se os estados não forem idênticos, aceita somente uma troca consistente do número de contexto nos dez campos conhecidos da compilação Vulkan de 12/12. Qualquer outra alteração gera erro. Os estados de entrada podem ter mapas de páginas diferentes. Nesse caso, compare os estados de saída após o mesmo número de avanços no teste de branches. O script lê os arquivos sem alterá-los.
