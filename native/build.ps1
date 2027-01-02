@@ -28,7 +28,7 @@ try {
         [Buffer]::BlockCopy($b,0,$w,0,$b.Length)
         ('static const uint32_t mesh_spv[]={'+($w -join ',')+'};')|Set-Content vkgen/mesh_spv.h -Encoding ascii
         $extra=@('-DDAYTONA_VULKAN',"-I$kit/source/vk","-I$kit/extern/vulkan-headers/include","-I$gen","-I$PSScriptRoot/vk_libc")
-        $settings=@(@{name='renderer';display='renderer';type='enum';options=@('vulkan-hw','software');default='vulkan-hw';description='rendererInfo'})
+        $settings=@(@{name='renderer';display='rendererLabel';type='enum';options=@('vulkan-hw','software');default='vulkan-hw';description='rendererInfo'})
         $displayName='Daytona USA XBLA (native, Vulkan test)'
     }
     if($CollectProfile){$extra+='-DDAYTONA_PROFILE'}
@@ -53,9 +53,10 @@ try {
     }|ConvertTo-Json -Depth 8|Set-Content waterbox.config
     @{slots=@(
         @{id='xbla';title='pkg';min=1;max=1;formats=@();help='live'}
-        @{id='boot';title='img';min=1;max=1;formats=@('img');help='local'}
+        @{id='boot';title='bootImageLabel';min=1;max=1;formats=@('img');help='local'}
     )}|ConvertTo-Json -Depth 8|Set-Content file_slots.json
-    @{texts=@{pkg='Daytona USA World';img='CPU image';live='Original LIVE package 58410B1D';local='Local boot.img from the same XEX';renderer='Renderer';rendererInfo='Experimental Vulkan mesh rendering or CPU rasterization. Keep the same setting for a movie.'}}|ConvertTo-Json|Set-Content en.json
+    # Chimera also localizes matching strings in file extensions and setting names.
+    @{texts=@{pkg='Daytona USA World';bootImageLabel='Boot image (boot.img)';live='Original LIVE package 58410B1D';local='Local boot.img from the same XEX';rendererLabel='Renderer';rendererInfo='Experimental Vulkan mesh rendering or CPU rasterization. Keep the same setting for a movie.'}}|ConvertTo-Json|Set-Content en.json
     Get-Content "$kit/extern/jsmn/LICENSE"|Set-Content LICENSES.md
     if($Vulkan){Get-Content "$kit/LICENSE"|Add-Content LICENSES.md}
     $name=if($Probe){'probe.chimeraCore'}elseif($PollTest){'poll_test.chimeraCore'}else{"$coreName.chimeraCore"}
