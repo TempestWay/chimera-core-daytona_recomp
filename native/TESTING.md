@@ -145,3 +145,13 @@ python $scriptStateCompare $core 0.state 1.state
 ```
 
 O script state_compare.py verifica o hash do core e lê a tabela de símbolos de core.wbx. Se os estados não forem idênticos, aceita somente uma troca consistente do número de contexto nos dez campos conhecidos da compilação Vulkan de 12/12. Qualquer outra alteração gera erro. Os estados de entrada podem ter mapas de páginas diferentes. Nesse caso, compare os estados de saída após o mesmo número de avanços no teste de branches. O script lê os arquivos sem alterá-los.
+
+### Agrupamento de comandos Vulkan na VkBatch
+
+O core reúne os comandos de malhas de uma mesma faixa enviados pelo jogo em escritas sucessivas. Os dados de cada escrita são copiados antes de devolver o controle ao jogo. A fila é processada antes de uma operação da CPU na superfície, da resolução da faixa ou do fim do quadro. Na amostra da chegada, os envios passaram de 14 para 7 e os dados enviados de aproximadamente 158 MB para 28,4 MB por quadro.
+
+No teste alternado de 176 avanços a partir do estado de 4.500, a VkMix levou 44,89 e 45,70 segundos. A VkBatch levou 31,58 e 32,55 segundos. O tempo médio caiu 29,2%, com abertura, restauração, captura final e leitura da CPU na RTX 4060 Ti. Ainda são cerca de 5,49 quadros por segundo nesse trecho. As 60 capturas finais coincidiram entre as versões. Na VkBatch, a restauração pelo chimera-run reproduziu os 364.609.502 bytes do estado final descompactado.
+
+Com Greenzone em Off, salvei o Branch 1 no quadro 3.652 da corrida a 280 km/h. Fechei o Chimera, reabri o projeto pelo menu de recentes e carreguei o branch. O Branch 2 no quadro 4.675 mostrou 32º lugar, segunda volta a 260 km/h e melhor volta de 19,64 segundos. Os dois branches preservaram o log de entradas original. O teste separado com as 1.024 entradas restantes a partir do Branch 1 reproduziu CPU, GPU, áudio, controles e as 60 imagens finais da execução contínua.
+
+Nas demonstrações, usei as primeiras 2.212 entradas do Movie e mais 9.400 neutras. As 47 capturas a cada 200 avanços e os dados finais de CPU, GPU e áudio coincidiram com a VkMix. Na Expert, a restauração após 7.400 entradas neutras reproduziu as dez capturas dos 2.000 avanços seguintes e os mesmos dados finais. Tanto nesse teste quanto no do Branch 1, state_compare.py encontrou diferenças apenas nos números de contexto Vulkan.

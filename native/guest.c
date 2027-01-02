@@ -1608,6 +1608,10 @@ ECL_EXPORT void FrameAdvance(uint64_t frame){
         if(cpu.pc==0x82130d90 && cpu.opcode==0x409affec)idle_display_poll();
 #endif
     }
+#ifdef DAYTONA_VULKAN
+    // No pending draw or host resource dependency may cross a save point.
+    if(!vk_flush())cpu.fault=12;
+#endif
     audio_frame();
 }
 

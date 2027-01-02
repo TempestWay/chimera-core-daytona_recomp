@@ -674,7 +674,10 @@ static int gpu_stream(uint32_t base,unsigned words,unsigned depth,unsigned *budg
                 if(n<=pos)return 0;
                 unsigned draw=a[pos],mode=video.reg[0x2208]&7;
 #ifdef DAYTONA_VULKAN
-                if((mode!=4 || (draw&65535)!=0x8d) && !(mode==6 && draw==0x30088) && !vk_flush())return 0;
+                // A four-vertex blit shares the mesh opcode but reads and
+                // writes eDRAM on the CPU. Only defer real mesh draws.
+                int mesh=mode==4 && (draw&65535)==0x8d && video.length[0]==63;
+                if(!mesh && !(mode==6 && draw==0x30088) && !vk_flush())return 0;
 #endif
                 // No surface, zero color write masks, depth and stencil disabled.
                 // Restrict this to the single-point startup draw without memory exports.
@@ -774,7 +777,12 @@ static int gpu_submit(unsigned index){
     for(unsigned i=0;i<n;i++)commands[i]=read_be(p+4*((video.read+i)&(size-1)),4);
     int complete=gpu_stream(video.ring+4*video.read,n,0,&budget);
 #ifdef DAYTONA_VULKAN
-    if(!vk_flush())return 0;
+    // The guest can submit a single tile in several ring writes. Mesh
+    // vertices, descriptors and texture bytes are already private copies.
+    // Forget source addresses before the CPU can modify the next batch.
+    // Leave room for the following write and never carry nonstandard tiles.
+    texture_count=0;
+    if(vk_used && (!standard_tile || vk_used>VK_BYTES/2) && !vk_flush())return 0;
 #endif
     if(!complete)return video.pending;
     if(video.writeback){
